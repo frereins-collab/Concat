@@ -60,6 +60,7 @@ pub mod reverse;
 mod route;
 pub mod session;
 pub mod sounds;
+pub mod spectra;
 pub mod srt;
 pub mod stabilize;
 pub mod templates;
@@ -77,6 +78,7 @@ pub use jobs::{Job, SingleFlight};
 pub use projects::ProjectInfo;
 pub use reverse::{ReverseRequest, Reversers};
 pub use session::{Change, ProjectSettings, Session};
+pub use spectra::{Spectra, SpectrumFrame};
 pub use stabilize::{StabilizeRequest, Stabilizers};
 pub use titles::{TitleClip, Titles};
 

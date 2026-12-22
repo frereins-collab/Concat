@@ -61,3 +61,6 @@ desktop.ini
 
 # Audits are working notes for whoever runs them, not part of the source
 audit/
+
+# Local release/install verification artifacts.
+/stage/

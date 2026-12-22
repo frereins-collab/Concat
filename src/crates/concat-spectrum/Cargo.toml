@@ -1,0 +1,15 @@
+[package]
+name = "concat-spectrum"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Deterministic FFT analysis and rendering for audio-reactive spectrum clips."
+
+[dependencies]
+realfft = "3.5"
+tiny-skia = { version = "0.12", features = ["png-format"] }
+
+[lints]
+workspace = true

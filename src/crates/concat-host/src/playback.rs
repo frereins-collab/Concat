@@ -957,6 +957,42 @@ impl Playback {
         self.shared.playing.load(Ordering::Relaxed)
     }
 
+    /// The audible timeline mix immediately before `end`, as mono 48 kHz
+    /// samples. This reads the same decoded spans, stand-ins and gain
+    /// envelope as the output callback without touching the audio device.
+    /// It therefore also works for a paused seek, which is what a live
+    /// spectrum preview needs.
+    #[must_use]
+    pub fn mixed_samples_ending_at(&self, end: f64, frames: usize) -> Vec<f32> {
+        let clips = locked(&self.last_active);
+        let start = end.max(0.0) - frames as f64 / f64::from(PCM_RATE);
+        (0..frames)
+            .map(|sample| {
+                let position = start + sample as f64 / f64::from(PCM_RATE);
+                let mut mono = 0.0f32;
+                for clip in clips.iter() {
+                    let local = position - clip.start;
+                    if local < 0.0 || local >= clip.duration {
+                        continue;
+                    }
+                    let gain = gain_at(clip, local);
+                    if gain <= 0.0 {
+                        continue;
+                    }
+                    let read = local * f64::from(PCM_RATE);
+                    let index = read.floor() as i64 + clip.lead;
+                    let fraction = (read - read.floor()) as f32;
+                    let channel = |side| {
+                        clip.pcm.sample(index, side) * (1.0 - fraction)
+                            + clip.pcm.sample(index + 1, side) * fraction
+                    };
+                    mono += gain * (channel(0) + channel(1)) * 0.5;
+                }
+                mono.clamp(-1.0, 1.0)
+            })
+            .collect()
+    }
+
     /// The loudest sample each side has played since the last call, left
     /// and right, linear: 1.0 is full scale and above it a mix that
     /// clipped. Reading resets them: the meters' feed.

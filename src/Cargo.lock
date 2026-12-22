@@ -1316,6 +1316,7 @@ dependencies = [
  "concat-media",
  "concat-render",
  "concat-sched",
+ "concat-spectrum",
  "concat-text",
  "concat-vision",
  "concat-worker",
@@ -1448,6 +1449,14 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "concat-spectrum"
+version = "0.2.14"
+dependencies = [
+ "realfft",
+ "tiny-skia 0.12.0",
 ]
 
 [[package]]
