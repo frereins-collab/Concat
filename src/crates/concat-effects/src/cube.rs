@@ -10,6 +10,7 @@
 //! rows do not add up to is an error naming the line.
 
 use concat_core::Lut;
+use std::path::{Path, PathBuf};
 
 /// Texels a side the largest table may have: 65 is the largest anyone
 /// ships, and a 3D texture past it is memory a look does not need.
@@ -94,6 +95,45 @@ pub fn parse(text: &str) -> Result<Lut, String> {
     Lut::from_rgb(size, &rgb).ok_or_else(|| "the table did not fit".to_owned())
 }
 
+/// Writes a validated `.cube` table as a self-contained Concat filter package
+/// directly under `root`. The caller chooses the id, but it is reduced to the
+/// same plain filename alphabet package folders use so an imported name can
+/// never escape `root`.
+pub fn write_package(
+    root: &Path,
+    id: &str,
+    name: &str,
+    text: &str,
+) -> Result<(PathBuf, Lut), String> {
+    let safe = !id.is_empty()
+        && id != "."
+        && id != ".."
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    if !safe {
+        return Err(format!("`{id}` is not a safe effect package id"));
+    }
+    let lut = parse(text)?;
+    let folder = root.join(id);
+    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+    let manifest = format!(
+        "format = {}\n\n[effect]\nid = {id:?}\nname = {name:?}\nkind = \"filter\"\ncategory = \"Imported\"\n\
+         description = \"A look imported from a .cube table.\"\n\n[lut]\nfile = \"look.cube\"\n\n\
+         [ffmpeg]\nchain = \"lut3d=file={{lut}}\"\n\n[wgsl]\nentry = \"effect.wgsl\"\n",
+        crate::FORMAT
+    );
+    std::fs::write(folder.join("effect.toml"), manifest).map_err(|error| error.to_string())?;
+    std::fs::write(
+        folder.join("effect.wgsl"),
+        "// The table, and nothing else; the host mixes it by intensity.\n\
+         fn effect(uv: vec2<f32>) -> vec4<f32> {\n    let c = sample(uv);\n    return vec4<f32>(lut(c.rgb), c.a);\n}\n",
+    )
+    .map_err(|error| error.to_string())?;
+    std::fs::write(folder.join("look.cube"), text).map_err(|error| error.to_string())?;
+    Ok((folder, lut))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,5 +189,26 @@ mod tests {
         text.push_str("0 0 0\n");
         assert!(parse(&text).unwrap_err().contains("28 rows"));
         assert!(parse("LUT_1D_SIZE 4\n").unwrap_err().contains("1D"));
+    }
+
+    #[test]
+    fn a_cube_package_stays_under_its_root_and_loads() {
+        let root = std::env::temp_dir().join(format!(
+            "concat-cube-package-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let (folder, _) =
+            write_package(&root, "cartcut.user.look", "My Look", &identity(2)).expect("package");
+        assert_eq!(folder, root.join("cartcut.user.look"));
+        assert!(folder.join("effect.toml").is_file());
+        assert!(folder.join("effect.wgsl").is_file());
+        assert!(folder.join("look.cube").is_file());
+        assert!(write_package(&root, "../escape", "Bad", &identity(2)).is_err());
+        let _ = std::fs::remove_dir_all(root);
     }
 }

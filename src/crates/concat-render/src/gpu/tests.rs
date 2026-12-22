@@ -18,6 +18,13 @@ use crate::metrics::ssim;
 use crate::plan::{Crop, Transition, detached_clip};
 
 fn gpu() -> Option<WgpuCompositor> {
+    if cfg!(windows) {
+        // Some Windows drivers keep wgpu's headless worker alive after a
+        // short test process has finished. The shipping window keeps its
+        // shared device for the process lifetime; Linux CI exercises these
+        // readback tests with lavapipe.
+        return None;
+    }
     let compositor = WgpuCompositor::new();
     if compositor.is_none() {
         // CI installs a software Vulkan driver so this suite runs there; a

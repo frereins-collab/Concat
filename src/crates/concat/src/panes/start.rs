@@ -38,6 +38,8 @@ pub enum StartMsg {
     Create,
     /// Open a project that already exists, picked from disk.
     Open,
+    /// Convert a CartCut `.ngt` archive into a new sibling Concat project.
+    ImportCartCut,
     OpenRecent(String),
     ForgetRecent(String),
 }
@@ -138,6 +140,7 @@ impl StartPane {
             }
             StartMsg::Create => self.create(studio),
             StartMsg::Open => self.open(studio),
+            StartMsg::ImportCartCut => self.import_cartcut(studio),
             // Both of the grid's verbs report through the toast, as Open
             // does: the sheet is down while a card is pressed, and a notice
             // inside it would go unseen.
@@ -207,6 +210,37 @@ impl StartPane {
         }
         if let Err(error) = projects::open(&path).and_then(|info| studio.open_project(info)) {
             studio.notify(&error, true);
+        }
+    }
+
+    /// Picks a CartCut archive, converts it without touching the source, and
+    /// opens the new project folder written beside it.
+    fn import_cartcut(&mut self, studio: &mut Studio) {
+        let Some(mut files) = platform::pick_files(
+            &t("Import CartCut project"),
+            Some(("CartCut project", &["ngt"])),
+        ) else {
+            return;
+        };
+        let Some(source) = files.pop() else {
+            return;
+        };
+        match concat_host::cartcut::import(&source) {
+            Ok(report) => {
+                let notice = format!(
+                    "Imported {} clip(s) from CartCut to {}. {} skipped, {} missing media, {} compatibility note(s).",
+                    report.imported_clips,
+                    report.info.path,
+                    report.skipped_elements,
+                    report.missing_media,
+                    report.warnings.len(),
+                );
+                match studio.open_project(report.info) {
+                    Ok(()) => studio.notify(&notice, false),
+                    Err(error) => studio.notify(&error, true),
+                }
+            }
+            Err(error) => studio.notify(&error, true),
         }
     }
 

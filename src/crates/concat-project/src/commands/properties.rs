@@ -78,6 +78,18 @@ pub(super) fn apply(
                 }
                 applied |= assign(&mut clip.text, text);
             }
+            if let Some(shape) = patch.shape
+                && clip.kind == ClipKind::Shape
+            {
+                let shape = shape.tidy();
+                applied |= assign(&mut clip.name, shape.geometry.kind.label().to_owned());
+                applied |= assign(&mut clip.shape, Some(shape));
+            }
+            if let Some(spectrum) = patch.spectrum
+                && clip.kind == ClipKind::Spectrum
+            {
+                applied |= assign(&mut clip.spectrum, Some(spectrum.tidy()));
+            }
             if let Some(stream) = patch.audio_stream {
                 applied |= assign(&mut clip.audio_stream, stream);
             }

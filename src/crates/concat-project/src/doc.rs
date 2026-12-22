@@ -248,7 +248,7 @@ fn settle_timeline(mut timeline: Timeline, media: &[MediaItem]) -> Option<Timeli
 
 /// One clip settled, or `None` for one with nowhere to live: no id, a
 /// track that vanished, or - for the kinds that come from the bin - media
-/// that is gone. Titles and layers have no media and need none.
+/// that is gone. Titles, shapes and layers have no media and need none.
 fn settle_clip(
     mut clip: Clip,
     tracks: &[crate::model::Track],
@@ -262,7 +262,9 @@ fn settle_clip(
         return None;
     }
     match clip.kind {
-        ClipKind::Text | ClipKind::Layer => clip.media_id.clear(),
+        ClipKind::Text | ClipKind::Shape | ClipKind::Spectrum | ClipKind::Layer => {
+            clip.media_id.clear()
+        }
         ClipKind::Video | ClipKind::Audio | ClipKind::Image => {
             if !media.iter().any(|item| item.id == clip.media_id) {
                 return None;
@@ -271,6 +273,16 @@ fn settle_clip(
     }
     if clip.kind != ClipKind::Text {
         clip.text = None;
+    }
+    if clip.kind == ClipKind::Shape {
+        clip.shape = Some(clip.shape.take().unwrap_or_default().tidy());
+    } else {
+        clip.shape = None;
+    }
+    if clip.kind == ClipKind::Spectrum {
+        clip.spectrum = Some(clip.spectrum.take().unwrap_or_default().tidy());
+    } else {
+        clip.spectrum = None;
     }
     Some(clip.tidy())
 }

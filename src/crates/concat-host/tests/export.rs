@@ -37,7 +37,7 @@ use concat_host::dirs::AppDirs;
 use concat_host::export::{self, ExportSpec};
 use concat_host::session::Session;
 use concat_host::titles::Titles;
-use concat_host::{media, projects, reverse};
+use concat_host::{Shapes, Spectra, media, projects, reverse};
 use concat_media::audio::{self as sound, AudioClip};
 use concat_media::{
     AudioDecoder, AudioOptions, DecodeOptions, Decoder, EncodeOptions, Encoder,
@@ -45,8 +45,8 @@ use concat_media::{
 };
 use concat_project::commands::{ClipMove, ClipPatch, Command, TrackFlag, TrimEdge};
 use concat_project::model::{
-    AppliedFilter, ColorRange, Crop, KeyEase, KeyProperty, SpeedPoint, TextStyle, Transition,
-    VideoSettings,
+    AppliedFilter, ColorRange, Crop, KeyEase, KeyProperty, ShapeGeometry, ShapeShadow, ShapeStroke,
+    ShapeStrokeAlign, ShapeStyle, SpectrumStyle, SpeedPoint, TextStyle, Transition, VideoSettings,
 };
 
 /// The sample rate every source and every export carries.
@@ -364,6 +364,16 @@ impl Exported {
         [r, g, b]
     }
 
+    /// Pixels visibly above black in the frame at `at`.
+    fn lit_pixels_at(&self, at: f64) -> usize {
+        let index = ((at * self.fps).floor() as usize).min(self.frames.len() - 1);
+        self.frames[index]
+            .pixels()
+            .chunks_exact(4)
+            .filter(|pixel| u16::from(pixel[0]) + u16::from(pixel[1]) + u16::from(pixel[2]) > 90)
+            .count()
+    }
+
     /// The colours at each (`x`, `y`) point of the frame at `at` are the
     /// ones named, within what 4:2:0 and the encoder move a colour by.
     fn expect_colours(&self, at: f64, points: &[((f64, f64), [u8; 3])]) {
@@ -458,6 +468,8 @@ impl Exported {
 struct Studio {
     session: Session,
     titles: Titles,
+    shapes: Shapes,
+    spectra: Spectra,
     exports: PathBuf,
     count: usize,
     /// The range the next export is written in; video range, as the
@@ -482,6 +494,8 @@ impl Studio {
         Studio {
             session,
             titles: Titles::new(&AppDirs::under(&root.join("app"))),
+            shapes: Shapes::new(&AppDirs::under(&root.join("app"))),
+            spectra: Spectra::new(),
             exports,
             count: 0,
             range: concat_media::ColorRange::Limited,
@@ -578,13 +592,24 @@ impl Studio {
             bitrate_kbps: 0,
             color_range: self.range,
         };
-        let titles = self
+        let mut generated: Vec<_> = self
             .titles
             .clips(self.session.project(), settings.width, settings.height)
             .into_iter()
             .map(|title| title.clip)
             .collect();
-        let mut request = export::request(&self.session, &spec, titles);
+        generated.extend(
+            self.shapes
+                .clips(self.session.project(), settings.width, settings.height)
+                .into_iter()
+                .map(|shape| shape.clip),
+        );
+        generated.extend(self.spectra.export_clips(
+            self.session.project(),
+            settings.width,
+            settings.height,
+        ));
+        let mut request = export::request(&self.session, &spec, generated);
         if let Some((num, den)) = rate {
             request.rate_num = num;
             request.rate_den = den;
@@ -650,6 +675,96 @@ fn video(width: u32, height: u32, rate_num: i64, rate_den: i64) -> VideoSettings
 }
 
 // ── the tests ──
+
+/// A document-authored vector shape survives the complete shipping export
+/// path: it is rasterised, composited into H.264, decoded again, and remains
+/// transparent outside its authored bounds.
+#[test]
+fn a_shape_reaches_the_exported_picture() {
+    let scratch = Scratch::new("shape");
+    let mut studio = Studio::new(scratch.path(), "Shape", video(WIDTH, HEIGHT, 30, 1));
+    studio.apply(Command::AddShapeClip {
+        track_id: None,
+        start: 0.0,
+        duration: Some(1.0),
+        style: Some(ShapeStyle {
+            fill: "#e03020".to_owned(),
+            width: 0.5,
+            height: 0.5,
+            geometry: ShapeGeometry {
+                corner_radii: [0.25; 4],
+                ..ShapeGeometry::default()
+            },
+            stroke: Some(ShapeStroke {
+                color: "#20e030".to_owned(),
+                width: 0.04,
+                align: ShapeStrokeAlign::Outer,
+                ..ShapeStroke::default()
+            }),
+            shadow: Some(ShapeShadow {
+                color: "#2030e0".to_owned(),
+                opacity: 1.0,
+                offset_x: 0.1,
+                offset_y: 0.0,
+                blur: 0.0,
+            }),
+            ..ShapeStyle::default()
+        }),
+    });
+
+    let exported = studio.export("red rectangle");
+    exported.expect_length(1.0);
+    exported.expect_no_sound();
+    exported.expect_colours(
+        0.5,
+        &[
+            ((0.5, 0.5), [224, 48, 32]),
+            ((0.5, 0.235), [32, 224, 48]),
+            ((0.82, 0.5), [32, 48, 224]),
+            ((0.1, 0.1), [0, 0, 0]),
+            ((0.9, 0.9), [0, 0, 0]),
+        ],
+    );
+}
+
+/// The final audible mix drives generated spectrum frames during export:
+/// silence leaves only the one-pixel floor and a tone grows a visible band.
+#[test]
+fn a_spectrum_reacts_in_the_exported_picture() {
+    let scratch = Scratch::new("spectrum");
+    let sources = Sources::make(scratch.path());
+    let mut studio = Studio::new(scratch.path(), "Spectrum", video(WIDTH, HEIGHT, 30, 1));
+    let wav = studio.import(&sources.wav);
+    studio.apply(Command::AddClipAtFirstFree {
+        media_id: wav,
+        start: 0.0,
+    });
+    studio.apply(Command::AddSpectrumClip {
+        track_id: None,
+        start: 0.0,
+        duration: Some(6.0),
+        style: Some(SpectrumStyle {
+            bars: 32,
+            smoothing: 0.0,
+            sensitivity: 2.0,
+            width: 0.9,
+            height: 0.8,
+            color_low: "#22d3ee".to_owned(),
+            color_high: "#ffffff".to_owned(),
+            ..SpectrumStyle::default()
+        }),
+    });
+
+    let exported = studio.export("reactive spectrum");
+    exported.expect_length(6.0);
+    exported.expect_sound(6.0);
+    let quiet = exported.lit_pixels_at(0.5);
+    let tone = exported.lit_pixels_at(1.5);
+    assert!(
+        tone > quiet.saturating_mul(2),
+        "the tone should grow the spectrum: quiet={quiet}, tone={tone}"
+    );
+}
 
 /// Issue #112: a 60 fps export froze at three-quarters of its length and
 /// held one frame under the rest of the sound. Every rate a person can

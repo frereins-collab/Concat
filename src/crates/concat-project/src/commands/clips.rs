@@ -119,6 +119,76 @@ pub(super) fn apply(
             })
         }
 
+        Command::AddShapeClip {
+            track_id,
+            start,
+            duration,
+            style,
+        } => {
+            let duration = duration
+                .unwrap_or(DEFAULT_SHAPE_DURATION)
+                .max(MIN_CLIP_DURATION);
+            let timeline = project.active_mut();
+            let track_id = match track_id {
+                Some(id) if timeline.track(&id).is_some() => id,
+                Some(_) => return Err(CommandError::TrackGone),
+                None => {
+                    first_free_track(timeline, start, duration).ok_or(CommandError::NoTracks)?
+                }
+            };
+            let style = style.unwrap_or_default().tidy();
+            let id = mint.next("c");
+            let mut clip = Clip::blank(
+                id.clone(),
+                track_id,
+                ClipKind::Shape,
+                style.geometry.kind.label(),
+                start,
+                duration,
+            );
+            clip.shape = Some(style);
+            timeline.clips.push(Arc::new(clip));
+            Ok(Outcome {
+                created_id: Some(id),
+                applied: true,
+            })
+        }
+
+        Command::AddSpectrumClip {
+            track_id,
+            start,
+            duration,
+            style,
+        } => {
+            let duration = duration
+                .unwrap_or(DEFAULT_SPECTRUM_DURATION)
+                .max(MIN_CLIP_DURATION);
+            let timeline = project.active_mut();
+            let track_id = match track_id {
+                Some(id) if timeline.track(&id).is_some() => id,
+                Some(_) => return Err(CommandError::TrackGone),
+                None => {
+                    first_free_track(timeline, start, duration).ok_or(CommandError::NoTracks)?
+                }
+            };
+            let style = style.unwrap_or_default().tidy();
+            let id = mint.next("c");
+            let mut clip = Clip::blank(
+                id.clone(),
+                track_id,
+                ClipKind::Spectrum,
+                "Spectrum",
+                start,
+                duration,
+            );
+            clip.spectrum = Some(style);
+            timeline.clips.push(Arc::new(clip));
+            Ok(Outcome {
+                created_id: Some(id),
+                applied: true,
+            })
+        }
+
         Command::AddLayerClip {
             track_id,
             start,

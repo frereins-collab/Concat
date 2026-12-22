@@ -230,6 +230,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
         app.set_app_menu_items(ModelRc::from(models.bar.clone()));
         app.set_transcribers(ModelRc::from(models.transcribers.clone()));
         app.set_voices(ModelRc::from(models.voices.clone()));
+        app.set_microphone_devices(ModelRc::from(models.microphone_devices.clone()));
+        app.set_system_audio_devices(ModelRc::from(models.system_audio_devices.clone()));
         editor.set_seats(ModelRc::from(models.seats.clone()));
         editor.set_dividers(ModelRc::from(models.dividers.clone()));
         app.set_recents(ModelRc::from(models.recents.clone()));
@@ -453,6 +455,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
     app.on_start_open(on_window!(|state| {
         state.handle(Msg::Start(StartMsg::Open));
     }));
+    app.on_start_import_cartcut(on_window!(|state| {
+        state.handle(Msg::Start(StartMsg::ImportCartCut));
+    }));
     app.on_start_open_recent(on_window!(|state, path: SharedString| {
         state.handle(Msg::Start(StartMsg::OpenRecent(path.to_string())));
     }));
@@ -625,6 +630,9 @@ pub fn run() -> Result<(), slint::PlatformError> {
     }));
     editor.on_library_add_text(on_window!(|state, preset: SharedString| {
         state.place_at_playhead(&format!("text:{preset}:Title"));
+    }));
+    editor.on_library_add_shape(on_window!(|state, kind: SharedString| {
+        state.add_shape_at_playhead(kind.as_str());
     }));
     // A filter is a layer over a span of the timeline; an effect goes on
     // the selected clip's chain, and audio on the sound's.
@@ -966,6 +974,22 @@ pub fn run() -> Result<(), slint::PlatformError> {
             state.clip_set_colour(field, value);
         }
     ));
+    editor.on_clip_set_shape(on_lanes!(|state, field: ClipShapeField, value: f32| {
+        state.clip_set_shape(field, value);
+    }));
+    editor.on_clip_set_shape_colour(on_lanes!(
+        |state, field: ClipShapeColourField, value: slint::Color| {
+            state.clip_set_shape_colour(field, value);
+        }
+    ));
+    editor.on_clip_set_spectrum(on_lanes!(|state, field: ClipSpectrumField, value: f32| {
+        state.clip_set_spectrum(field, value);
+    }));
+    editor.on_clip_set_spectrum_colour(on_lanes!(
+        |state, field: ClipSpectrumColourField, value: slint::Color| {
+            state.clip_set_spectrum_colour(field, value);
+        }
+    ));
     // Lanes only: the commit is held and lands with a full publish of its
     // own once the control's moves pause; see `Studio::clip_commit`.
     editor.on_clip_commit(on_lanes!(|state| {
@@ -1302,6 +1326,12 @@ pub fn run() -> Result<(), slint::PlatformError> {
     app.on_settings_magnetic_changed(on_window!(|state, on: bool| {
         state.handle(Msg::Settings(SettingsMsg::MagneticChanged(on)));
     }));
+    app.on_settings_microphone_device_changed(on_window!(|state, index: i32| {
+        state.handle(Msg::Settings(SettingsMsg::MicrophoneDeviceChanged(index)));
+    }));
+    app.on_settings_system_audio_device_changed(on_window!(|state, index: i32| {
+        state.handle(Msg::Settings(SettingsMsg::SystemAudioDeviceChanged(index)));
+    }));
     app.on_settings_download_source_changed(on_window!(|state, index: i32| {
         state.handle(Msg::Settings(SettingsMsg::DownloadSourceChanged(index)));
     }));
@@ -1432,6 +1462,7 @@ pub fn run() -> Result<(), slint::PlatformError> {
                         // cannot drift into disagreeing about what a project
                         // folder is.
                         "open" => state.handle(Msg::Start(StartMsg::Open)),
+                        "import-cartcut" => state.handle(Msg::Start(StartMsg::ImportCartCut)),
                         "import" => {
                             platform::pick_files_async(&i18n::t("Import media"), None, |paths| {
                                 on_ui(move |studio, _, _| {
@@ -1439,6 +1470,26 @@ pub fn run() -> Result<(), slint::PlatformError> {
                                 })
                             });
                         }
+                        "record-screen" => {
+                            state.start_recording(concat_host::recording::RecordingKind::Screen)
+                        }
+                        "record-microphone" => {
+                            state.start_recording(concat_host::recording::RecordingKind::Microphone)
+                        }
+                        "record-screen-microphone" => state.start_recording(
+                            concat_host::recording::RecordingKind::ScreenWithMicrophone,
+                        ),
+                        "record-system-audio" => state.start_recording(
+                            concat_host::recording::RecordingKind::SystemAudio,
+                        ),
+                        "record-screen-system-audio" => state.start_recording(
+                            concat_host::recording::RecordingKind::ScreenWithSystemAudio,
+                        ),
+                        "record-screen-microphone-system-audio" => state.start_recording(
+                            concat_host::recording::RecordingKind::ScreenWithMicrophoneAndSystemAudio,
+                        ),
+                        "record-pause" => state.toggle_recording_pause(),
+                        "record-stop" => state.stop_recording(),
                         "export" => state.handle(Msg::Export(ExportMsg::Open)),
                         "template" => state.save_template(),
                         "speech" => state.handle(Msg::Speech(SpeechMsg::Open)),
@@ -1597,6 +1648,8 @@ pub fn run() -> Result<(), slint::PlatformError> {
                     ClipKind::Audio => (theme.get_kind_audio(), theme.get_kind_audio_well()),
                     ClipKind::Image => (theme.get_kind_image(), theme.get_kind_image_well()),
                     ClipKind::Text => (theme.get_kind_text(), theme.get_kind_text_well()),
+                    ClipKind::Shape => (theme.get_kind_image(), theme.get_kind_image_well()),
+                    ClipKind::Spectrum => (theme.get_kind_image(), theme.get_kind_image_well()),
                     ClipKind::Filter => (theme.get_kind_filter(), theme.get_kind_filter_well()),
                 };
                 let wave = studio

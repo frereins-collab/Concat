@@ -164,7 +164,7 @@ impl Cutouts {
             let Some(cutout) = clip.cutout.as_ref() else {
                 continue;
             };
-            if !clip.kind.is_visual() {
+            if !clip.kind.is_source_picture() {
                 continue;
             }
             let Some(media) = project.media_by_id(&clip.media_id) else {

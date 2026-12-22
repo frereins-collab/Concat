@@ -1080,6 +1080,87 @@ component TextPage inherits Rectangle {
     }
 }
 
+// One of the vector primitives imported from CartCut. The mark is deliberately
+// text rather than artwork: it stays sharp at any UI scale and does not add a
+// second raster asset for a thing the editor itself paints as a vector.
+component ShapeCard inherits Rectangle {
+    in property <string> kind;
+    in property <string> label;
+    in property <string> mark;
+    callback applied();
+
+    height: 84px;
+    border-radius: Theme.r;
+    background: touch.has-hover ? Theme.field : Theme.well;
+    border-width: 1px;
+    border-color: touch.has-hover ? Theme.line-strong : Theme.line;
+
+    VerticalLayout {
+        padding: 6px;
+        spacing: 4px;
+
+        Text {
+            vertical-stretch: 1;
+            text: root.mark;
+            color: Theme.kind-image;
+            font-size: 24px;
+            font-weight: Theme.weight-display;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        Text {
+            height: 14px;
+            text: root.label;
+            color: Theme.fg-muted;
+            font-size: Theme.fs-sm;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.applied(); }
+        double-clicked => { root.applied(); }
+    }
+}
+
+component ShapePage inherits Rectangle {
+    callback add-shape(kind: string);
+    height: 100px;
+
+    HorizontalLayout {
+        padding: 8px;
+        spacing: 8px;
+
+        ShapeCard {
+            kind: "rectangle"; label: I18n.t("Rectangle"); mark: "■";
+            applied => { root.add-shape(self.kind); }
+        }
+        ShapeCard {
+            kind: "ellipse"; label: I18n.t("Ellipse"); mark: "●";
+            applied => { root.add-shape(self.kind); }
+        }
+        ShapeCard {
+            kind: "triangle"; label: I18n.t("Triangle"); mark: "▲";
+            applied => { root.add-shape(self.kind); }
+        }
+        ShapeCard {
+            kind: "polygon"; label: I18n.t("Polygon"); mark: "⬟";
+            applied => { root.add-shape(self.kind); }
+        }
+        ShapeCard {
+            kind: "star"; label: I18n.t("Star"); mark: "★";
+            applied => { root.add-shape(self.kind); }
+        }
+        ShapeCard {
+            kind: "spectrum"; label: I18n.t("Spectrum"); mark: "▥";
+            applied => { root.add-shape(self.kind); }
+        }
+    }
+}
+
 // One preset, as a card: the same "Aa" drawn in every look, on a dark
 // square so a white title reads as it will on footage, with the plate
 // behind it when the look has one. The same two letters at the same size
@@ -1453,6 +1534,8 @@ export component MediaPane inherits Rectangle {
     in property <[string]> transition-groups;
     /// Text page: add a title at the playhead, in the look `preset` names.
     callback add-text(preset: string);
+    /// Text page's Shapes shelf: add a vector primitive at the playhead.
+    callback add-shape(kind: string);
     /// Catalogue pages: apply to the selected clip; Rust validates & explains.
     callback apply-effect(effect-id: string);
     callback apply-transition(transition-id: string);
@@ -1919,6 +2002,12 @@ export component MediaPane inherits Rectangle {
                             current: root.text-category == 1;
                             clicked => { root.text-category = 1; }
                         }
+                        if root.text-open: CategoryRow {
+                            height: 24px;
+                            label: I18n.t("Shapes");
+                            current: root.text-category == 2;
+                            clicked => { root.text-category = 2; }
+                        }
                     }
 
                     if root.tab == 2: VerticalLayout {
@@ -2181,6 +2270,10 @@ export component MediaPane inherits Rectangle {
                         items: root.presets;
                         applied(id) => { root.add-text(id); }
                     }
+                }
+
+                if root.tab == 1 && root.text-category == 2: ShapePage {
+                    add-shape(kind) => { root.add-shape(kind); }
                 }
 
                 if root.tab == 2: VerticalLayout {

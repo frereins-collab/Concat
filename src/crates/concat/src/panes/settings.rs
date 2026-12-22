@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use concat_host::models::SourcePreference;
+use concat_host::recording::{AudioDeviceInfo, AudioDeviceKind};
 use slint::SharedString;
 
 use crate::host::{on_ui, spawn};
@@ -41,6 +42,8 @@ pub enum SettingsMsg {
     PlayheadStopsChanged(bool),
     /// The magnetic timeline switch; the tray's button is the same fact.
     MagneticChanged(bool),
+    MicrophoneDeviceChanged(i32),
+    SystemAudioDeviceChanged(i32),
     DownloadSourceChanged(i32),
     DownloadBaseEdited(String),
     ServerEnabledChanged(bool),
@@ -140,6 +143,12 @@ pub struct SettingsPane {
     /// Why the server is not running when the switch is on: the bind that
     /// failed. Empty while it runs, or is off.
     pub server_error: String,
+    /// Connected recording devices, excluding the synthetic "system
+    /// default" row the UI prepends to each list.
+    pub microphone_devices: Vec<AudioDeviceInfo>,
+    pub system_audio_devices: Vec<AudioDeviceInfo>,
+    /// Device enumeration can fail independently of the rest of Settings.
+    pub audio_device_error: String,
     /// The transcriber models, installed or not.
     pub transcribers: Vec<ModelState>,
     /// The voice models, installed or not.
@@ -169,9 +178,11 @@ impl SettingsPane {
                 self.download_base = studio.prefs.download_base.clone().unwrap_or_default();
                 Self::apply_download_source(studio);
                 self.apply_server(studio);
+                self.refresh_audio_devices(studio);
                 self.refresh(studio);
             }
             SettingsMsg::Open => {
+                self.refresh_audio_devices(studio);
                 self.refresh(studio);
                 self.open = true;
             }
@@ -211,6 +222,16 @@ impl SettingsPane {
             }
             SettingsMsg::MagneticChanged(on) => {
                 studio.prefs.magnetic = on;
+                studio.prefs.save(&studio.host.dirs);
+            }
+            SettingsMsg::MicrophoneDeviceChanged(index) => {
+                studio.prefs.recording_microphone_device =
+                    selected_device_id(index, &self.microphone_devices);
+                studio.prefs.save(&studio.host.dirs);
+            }
+            SettingsMsg::SystemAudioDeviceChanged(index) => {
+                studio.prefs.recording_system_audio_device =
+                    selected_device_id(index, &self.system_audio_devices);
                 studio.prefs.save(&studio.host.dirs);
             }
             SettingsMsg::DownloadSourceChanged(index) => {
@@ -481,6 +502,39 @@ impl SettingsPane {
         }
     }
 
+    fn refresh_audio_devices(&mut self, studio: &Studio) {
+        self.audio_device_error.clear();
+        self.microphone_devices =
+            match concat_host::recording::audio_devices(AudioDeviceKind::Microphone) {
+                Ok(devices) => devices,
+                Err(error) => {
+                    self.audio_device_error = error;
+                    Vec::new()
+                }
+            };
+        self.system_audio_devices =
+            match concat_host::recording::audio_devices(AudioDeviceKind::SystemOutput) {
+                Ok(devices) => devices,
+                Err(error) => {
+                    if self.audio_device_error.is_empty() {
+                        self.audio_device_error = error;
+                    } else {
+                        self.audio_device_error.push_str("; ");
+                        self.audio_device_error.push_str(&error);
+                    }
+                    Vec::new()
+                }
+            };
+        keep_unavailable_selection(
+            &mut self.microphone_devices,
+            studio.prefs.recording_microphone_device.as_deref(),
+        );
+        keep_unavailable_selection(
+            &mut self.system_audio_devices,
+            studio.prefs.recording_system_audio_device.as_deref(),
+        );
+    }
+
     fn is_transcriber(&self, id: &str) -> bool {
         self.transcribers.iter().any(|model| model.id == id)
     }
@@ -540,6 +594,14 @@ impl SettingsPane {
         self.voices.iter().map(ModelState::row).collect()
     }
 
+    pub fn microphone_device_rows(&self) -> Vec<SharedString> {
+        audio_device_rows(&self.microphone_devices)
+    }
+
+    pub fn system_audio_device_rows(&self) -> Vec<SharedString> {
+        audio_device_rows(&self.system_audio_devices)
+    }
+
     /// The sheet as Slint shows it.
     pub fn data(&self, studio: &Studio) -> SettingsData {
         SettingsData {
@@ -548,6 +610,15 @@ impl SettingsPane {
             language: self.language as i32,
             playhead_stops: self.playhead_stops,
             magnetic: studio.prefs.magnetic,
+            microphone_device: selected_device_index(
+                studio.prefs.recording_microphone_device.as_deref(),
+                &self.microphone_devices,
+            ),
+            system_audio_device: selected_device_index(
+                studio.prefs.recording_system_audio_device.as_deref(),
+                &self.system_audio_devices,
+            ),
+            audio_device_error: self.audio_device_error.as_str().into(),
             download_source: self.download_source as i32,
             download_base: self.download_base.as_str().into(),
             server_enabled: studio.prefs.server.enabled,
@@ -574,6 +645,74 @@ impl SettingsPane {
             },
             version: env!("CARGO_PKG_VERSION").into(),
         }
+    }
+}
+
+fn selected_device_id(index: i32, devices: &[AudioDeviceInfo]) -> Option<String> {
+    usize::try_from(index)
+        .ok()
+        .and_then(|index| index.checked_sub(1))
+        .and_then(|index| devices.get(index))
+        .map(|device| device.id.clone())
+}
+
+fn selected_device_index(selected: Option<&str>, devices: &[AudioDeviceInfo]) -> i32 {
+    selected
+        .and_then(|id| devices.iter().position(|device| device.id == id))
+        .map_or(0, |index| index as i32 + 1)
+}
+
+fn keep_unavailable_selection(devices: &mut Vec<AudioDeviceInfo>, selected: Option<&str>) {
+    let Some(id) = selected.filter(|id| !devices.iter().any(|device| device.id == *id)) else {
+        return;
+    };
+    devices.push(AudioDeviceInfo {
+        id: id.to_owned(),
+        name: t("Unavailable device"),
+        is_default: false,
+    });
+}
+
+fn audio_device_rows(devices: &[AudioDeviceInfo]) -> Vec<SharedString> {
+    std::iter::once(SharedString::from(t("System default")))
+        .chain(devices.iter().map(|device| {
+            if device.is_default {
+                SharedString::from(tf("{0} (current system default)", &[&device.name]))
+            } else {
+                SharedString::from(device.name.as_str())
+            }
+        }))
+        .collect()
+}
+
+#[cfg(test)]
+mod audio_device_tests {
+    use super::*;
+
+    fn device(id: &str, name: &str, is_default: bool) -> AudioDeviceInfo {
+        AudioDeviceInfo {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            is_default,
+        }
+    }
+
+    #[test]
+    fn recording_device_index_zero_means_follow_the_system_default() {
+        let devices = vec![device("mic-a", "Studio Mic", true)];
+        assert_eq!(selected_device_id(0, &devices), None);
+        assert_eq!(selected_device_index(None, &devices), 0);
+        assert_eq!(selected_device_id(1, &devices).as_deref(), Some("mic-a"));
+        assert_eq!(selected_device_index(Some("mic-a"), &devices), 1);
+    }
+
+    #[test]
+    fn a_disconnected_selected_device_remains_visible_until_replaced() {
+        let mut devices = vec![device("mic-a", "Studio Mic", true)];
+        keep_unavailable_selection(&mut devices, Some("mic-away"));
+        assert_eq!(selected_device_index(Some("mic-away"), &devices), 2);
+        assert_eq!(devices[1].name, t("Unavailable device"));
+        assert_eq!(selected_device_id(2, &devices).as_deref(), Some("mic-away"));
     }
 }
 

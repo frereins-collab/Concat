@@ -20,6 +20,8 @@ concat-server = { path = "crates/concat-server" }
 concat-speech = { path = "crates/concat-speech" }
 concat-effects = { path = "crates/concat-effects" }
 concat-text = { path = "crates/concat-text" }
+concat-shape = { path = "crates/concat-shape" }
+concat-spectrum = { path = "crates/concat-spectrum" }
 concat-vision = { path = "crates/concat-vision" }
 concat = { path = "crates/concat" }
 

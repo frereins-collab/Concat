@@ -134,6 +134,7 @@ export component Seat inherits Rectangle {
             filter-groups: Editor.filter-groups;
             transition-groups: Editor.transition-groups;
             add-text(preset) => { Editor.library-add-text(preset); }
+            add-shape(kind) => { Editor.library-add-shape(kind); }
             apply-effect(id) => { Editor.library-apply-effect(id); }
             apply-transition(id) => { Editor.library-apply-transition(id); }
             apply-filter(id, label) => { Editor.library-apply-filter(id, label); }
@@ -258,6 +259,10 @@ export component Seat inherits Rectangle {
             clip-set(field, value) => { Editor.clip-set(field, value); }
             clip-set-text(field, value) => { Editor.clip-set-text(field, value); }
             clip-set-colour(field, value) => { Editor.clip-set-colour(field, value); }
+            clip-set-shape(field, value) => { Editor.clip-set-shape(field, value); }
+            clip-set-shape-colour(field, value) => { Editor.clip-set-shape-colour(field, value); }
+            clip-set-spectrum(field, value) => { Editor.clip-set-spectrum(field, value); }
+            clip-set-spectrum-colour(field, value) => { Editor.clip-set-spectrum-colour(field, value); }
             clip-commit => { Editor.clip-commit(); }
         }
 

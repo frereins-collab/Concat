@@ -54,6 +54,11 @@ export struct SettingsData {
     playhead-stops: bool,
     /// the magnetic timeline: deleting and trimming close the gap
     magnetic: bool,
+    /// Index 0 follows the operating-system default; later rows are the
+    /// connected devices exposed through CPAL.
+    microphone-device: int,
+    system-audio-device: int,
+    audio-device-error: string,
     /// where model downloads look first: automatic, Concat's mirror,
     /// hf-mirror.com, the original source, a custom URL
     download-source: int,
@@ -398,6 +403,8 @@ export component SettingsDialog inherits Modal {
     in property <[ModelData]> transcribers;
     in property <[ModelData]> voices;
     in property <[string]> languages;
+    in property <[string]> microphone-devices;
+    in property <[string]> system-audio-devices;
     /// The system report, as rows. See system_facts() in main.rs.
     in property <[SystemFactData]> system-facts;
     /// The same facts as one block of text, because a clipboard takes text
@@ -423,6 +430,8 @@ export component SettingsDialog inherits Modal {
     callback playhead-reset();
     callback playhead-stops-changed(on: bool);
     callback magnetic-changed(on: bool);
+    callback microphone-device-changed(index: int);
+    callback system-audio-device-changed(index: int);
     callback download-source-changed(index: int);
     callback download-base-edited(text: string);
     callback server-enabled-changed(on: bool);
@@ -576,6 +585,48 @@ export component SettingsDialog inherits Modal {
                     on: root.data.magnetic;
                     open: false;
                     switched(on) => { root.magnetic-changed(on); }
+                }
+
+                DialogSection {
+                    title: I18n.t("Recording devices");
+                    hint: I18n.t("System default follows Windows when its preferred device changes. A named device stays selected until you choose another one. Changes apply to the next recording.");
+
+                    VerticalLayout {
+                        spacing: 5px;
+
+                        Text {
+                            text: I18n.t("Microphone input");
+                            color: Theme.fg-muted;
+                            font-size: Theme.fs-sm;
+                        }
+                        Select {
+                            options: root.microphone-devices;
+                            current: root.data.microphone-device;
+                            changed(index) => { root.microphone-device-changed(index); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 5px;
+
+                        Text {
+                            text: I18n.t("System audio output");
+                            color: Theme.fg-muted;
+                            font-size: Theme.fs-sm;
+                        }
+                        Select {
+                            options: root.system-audio-devices;
+                            current: root.data.system-audio-device;
+                            changed(index) => { root.system-audio-device-changed(index); }
+                        }
+                    }
+
+                    if root.data.audio-device-error != "": Text {
+                        text: root.data.audio-device-error;
+                        color: Theme.danger;
+                        font-size: Theme.fs-sm;
+                        wrap: word-wrap;
+                    }
                 }
 
                 // Off, the playhead goes wherever the ruler is clicked, past

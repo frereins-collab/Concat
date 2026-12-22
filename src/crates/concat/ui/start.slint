@@ -664,6 +664,7 @@ component Rail inherits Rectangle {
 
     callback compose();
     callback open();
+    callback import-cartcut();
     callback settings();
 
     background: Theme.launch-panel;
@@ -701,6 +702,14 @@ component Rail inherits Rectangle {
             compact: root.compact;
             enabled: root.enabled;
             clicked => { root.open(); }
+        }
+
+        RailItem {
+            label: I18n.t("Import CartCut project");
+            glyph: Glyph.import;
+            compact: root.compact;
+            enabled: root.enabled;
+            clicked => { root.import-cartcut(); }
         }
 
         RailItem {
@@ -946,6 +955,8 @@ export component StartScreen inherits Rectangle {
     callback compose();
     /// Open a project that already exists, picked from disk.
     callback open();
+    /// Convert a CartCut `.ngt` archive into a new Concat project.
+    callback import-cartcut();
     callback open-recent(path: string);
     callback forget-recent(path: string);
     callback open-settings();
@@ -986,6 +997,7 @@ export component StartScreen inherits Rectangle {
         enabled: !root.busy;
         compose => { root.compose(); }
         open => { root.open(); }
+        import-cartcut => { root.import-cartcut(); }
         settings => { root.open-settings(); }
     }
 
@@ -1047,6 +1059,17 @@ export component StartScreen inherits Rectangle {
                                 label: I18n.t("Open project");
                                 enabled: !root.busy;
                                 clicked => { root.open(); }
+                            }
+                        }
+
+                        if root.narrow: VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            BarAction {
+                                glyph: Glyph.import;
+                                label: I18n.t("Import CartCut project");
+                                enabled: !root.busy;
+                                clicked => { root.import-cartcut(); }
                             }
                         }
 

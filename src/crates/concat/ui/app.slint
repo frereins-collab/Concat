@@ -38,6 +38,8 @@ import {
 import { ParamFormat } from "inspector/controls.slint";
 import { ToastData, ToastLayer } from "primitives/toast.slint";
 import { TooltipLayer } from "primitives/tooltip.slint";
+import { Button } from "primitives/modal.slint";
+import { Glyph } from "icons.slint";
 import { Workspace } from "workspace/workspace.slint";
 import {
     ClipData, ClipField, ClipKeyData, ClipKind, ClipTextField, DropData, Keyframes,
@@ -142,6 +144,8 @@ export component App inherits Window {
     callback start-create();
     /// Open a project that already exists, picked from disk.
     callback start-open();
+    /// Convert a CartCut `.ngt` archive into a new Concat project.
+    callback start-import-cartcut();
     callback start-open-recent(path: string);
     callback start-forget-recent(path: string);
     callback start-dismiss-error();
@@ -192,6 +196,8 @@ export component App inherits Window {
     in property <[ModelData]> transcribers;
     in property <[ModelData]> voices;
     in property <[string]> languages;
+    in property <[string]> microphone-devices;
+    in property <[string]> system-audio-devices;
     /// Settings > About's copyable block. Gathered once in main.rs and
     /// never republished — every line of it is fixed for the life of the
     /// process.
@@ -226,6 +232,8 @@ export component App inherits Window {
     callback settings-playhead-reset();
     callback settings-playhead-stops-changed(on: bool);
     callback settings-magnetic-changed(on: bool);
+    callback settings-microphone-device-changed(index: int);
+    callback settings-system-audio-device-changed(index: int);
     callback settings-download-source-changed(index: int);
     callback settings-download-base-edited(text: string);
     callback settings-server-enabled-changed(on: bool);
@@ -304,6 +312,35 @@ export component App inherits Window {
     /// The bottom-right notice: what just happened, said once. Set from Rust
     /// and watched by its token — see ToastLayer, which owns the timing.
     in property <ToastData> toast;
+
+    // ── recording HUD ───────────────────────────────────────────────────
+    //
+    // Recorder ownership stays in Rust. These three properties are its
+    // current state, published with the rest of the window chrome. The clock
+    // deliberately runs only while samples are being kept, so its time is
+    // the duration of the resulting media rather than wall-clock time.
+    in property <bool> recording-active;
+    in property <bool> recording-paused;
+    in property <string> recording-kind;
+    property <int> recording-elapsed;
+    changed recording-active => {
+        if (root.recording-active) {
+            root.recording-elapsed = 0;
+        }
+    }
+    Timer {
+        running: root.recording-active && !root.recording-paused;
+        interval: 1s;
+        triggered => { root.recording-elapsed += 1; }
+    }
+    pure function recording-clock(seconds: int) -> string {
+        return (Math.floor(seconds / 3600) < 10 ? "0" : "")
+            + "\{Math.floor(seconds / 3600)}:"
+            + (Math.mod(Math.floor(seconds / 60), 60) < 10 ? "0" : "")
+            + "\{Math.mod(Math.floor(seconds / 60), 60)}:"
+            + (Math.mod(seconds, 60) < 10 ? "0" : "")
+            + "\{Math.mod(seconds, 60)}";
+    }
 
     // The level feed is a Rust timer, and a property cannot reach across to
     // stop it, so the hover edge is forwarded as a callback: Rust arms the
@@ -493,6 +530,7 @@ export component App inherits Window {
 
                 compose => { root.start-compose(); }
                 open => { root.start-open(); }
+                import-cartcut => { root.start-import-cartcut(); }
                 open-settings => { root.open-settings(); }
                 open-recent(path) => { root.start-open-recent(path); }
                 forget-recent(path) => { root.start-forget-recent(path); }
@@ -574,6 +612,8 @@ export component App inherits Window {
         transcribers: root.transcribers;
         voices: root.voices;
         languages: root.languages;
+        microphone-devices: root.microphone-devices;
+        system-audio-devices: root.system-audio-devices;
         system-facts: root.system-facts;
         system-report: root.system-report;
 
@@ -588,6 +628,8 @@ export component App inherits Window {
         playhead-reset => { root.settings-playhead-reset(); }
         playhead-stops-changed(on) => { root.settings-playhead-stops-changed(on); }
         magnetic-changed(on) => { root.settings-magnetic-changed(on); }
+        microphone-device-changed(index) => { root.settings-microphone-device-changed(index); }
+        system-audio-device-changed(index) => { root.settings-system-audio-device-changed(index); }
         download-source-changed(index) => { root.settings-download-source-changed(index); }
         download-base-edited(text) => { root.settings-download-base-edited(text); }
         server-enabled-changed(on) => { root.settings-server-enabled-changed(on); }
@@ -673,6 +715,76 @@ export component App inherits Window {
         insert-tag(text, tag, at) => { return root.speech-insert-tag(text, tag, at); }
         begin => { root.speech-begin(); }
         cancel => { root.speech-cancel(); }
+    }
+
+    // A compact floating control, kept above the editor and sheets so a
+    // recording can always be paused or stopped without reopening File.
+    if root.recording-active: Rectangle {
+        x: (root.width - self.width) / 2;
+        y: root.safe-area-insets.top + 44px;
+        width: 430px;
+        height: 48px;
+        border-radius: Theme.r-lg;
+        background: Theme.raised;
+        border-width: 1px;
+        border-color: root.recording-paused ? Theme.accent : Theme.danger-edge;
+        drop-shadow-color: #00000066;
+        drop-shadow-blur: 18px;
+        drop-shadow-offset-y: 5px;
+
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 10px;
+            spacing: 10px;
+            alignment: center;
+
+            Rectangle {
+                min-width: 10px;
+                max-width: 10px;
+                min-height: 10px;
+                max-height: 10px;
+                border-radius: 5px;
+                background: root.recording-paused ? Theme.fg-muted : Theme.danger;
+                opacity: root.recording-paused ? 0.7 : 1;
+            }
+
+            VerticalLayout {
+                vertical-stretch: 1;
+                alignment: center;
+                spacing: 0px;
+
+                Text {
+                    text: root.recording-paused
+                        ? I18n.t("Recording paused")
+                        : root.recording-kind;
+                    color: Theme.fg;
+                    font-size: Theme.fs-sm;
+                    font-weight: Theme.weight-title;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.recording-clock(root.recording-elapsed);
+                    color: root.recording-paused ? Theme.fg-muted : Theme.fg;
+                    font-family: Theme.font-technical;
+                    font-size: Theme.fs-xl;
+                    font-weight: Theme.weight-title;
+                    vertical-alignment: center;
+                }
+            }
+
+            Button {
+                label: root.recording-paused ? I18n.t("Resume") : I18n.t("Pause");
+                glyph: root.recording-paused ? Glyph.play : Glyph.pause;
+                clicked => { root.app-menu-selected("record-pause"); }
+            }
+            Button {
+                label: I18n.t("Stop");
+                glyph: Glyph.close;
+                danger: true;
+                clicked => { root.app-menu-selected("record-stop"); }
+            }
+        }
     }
 
     // Over the workspace and both sheets, under the menus. A tooltip has to

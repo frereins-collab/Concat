@@ -26,6 +26,11 @@ pub fn chip_glyph(kind: ClipKind) -> &'static str {
         }
         // lucide/type
         ClipKind::Text => "M12 4v16 M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2 M9 20h6",
+        // generated shape
+        ClipKind::Shape => "M12 2l8 5v10l-8 5-8-5V7z",
+        ClipKind::Spectrum => {
+            "M3 17h2V7H3v10zm4 0h2V3H7v14zm4 0h2V9h-2v8zm4 0h2V5h-2v12zm4 0h2v-6h-2v6z"
+        }
         // lucide/audio-lines
         ClipKind::Filter => "M2 10v3 M6 6v11 M10 3v18 M14 8v7 M18 5v13 M22 10v3",
     }

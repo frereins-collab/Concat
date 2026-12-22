@@ -1,0 +1,532 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Jareer and Concat contributors
+
+import { I18n } from "../i18n.slint";
+import { Theme } from "../theme/theme.slint";
+import { Row, Section, SectionBody, SectionHeader } from "../primitives/panel.slint";
+import { Select } from "../primitives/select.slint";
+import { NumberField } from "../primitives/number-field.slint";
+import { ColourField, InspectorFmt, Param, ParamFormat, SwitchRow } from "controls.slint";
+import {
+    ClipField, ClipShapeColourField, ClipShapeField, SelectedClipData,
+} from "../timeline/model.slint";
+
+// A vector overlay's own geometry and the ordinary transform it shares with
+// every picture. Shape dimensions are fractions of the output frame, keeping
+// a project visually stable when its export resolution changes.
+export component ShapePanel inherits VerticalLayout {
+    in property <SelectedClipData> selected;
+
+    callback set(field: ClipField, value: float);
+    callback set-shape(field: ClipShapeField, value: float);
+    callback set-colour(field: ClipShapeColourField, value: color);
+    callback commit();
+
+    property <int> kind;
+    property <float> shape-w;
+    property <float> shape-h;
+    property <float> sides;
+    property <float> inner-ratio;
+    property <float> corner-radius;
+    property <float> corner-top-left;
+    property <float> corner-top-right;
+    property <float> corner-bottom-right;
+    property <float> corner-bottom-left;
+    property <bool> individual-corners;
+    property <float> arc-start;
+    property <float> arc-sweep;
+    property <float> hole-ratio;
+    property <bool> stroke-enabled;
+    property <float> stroke-width;
+    property <float> stroke-opacity;
+    property <int> stroke-align;
+    property <bool> shadow-enabled;
+    property <float> shadow-opacity;
+    property <float> shadow-offset-x;
+    property <float> shadow-offset-y;
+    property <float> shadow-blur;
+    property <float> scale;
+    property <float> offset-x;
+    property <float> offset-y;
+    property <float> rotation;
+    property <float> clip-opacity;
+    property <[string]> kinds: [I18n.t("Rectangle"), I18n.t("Ellipse"),
+        I18n.t("Triangle"), I18n.t("Polygon"), I18n.t("Star")];
+    property <[string]> stroke-alignments: [I18n.t("Inside"), I18n.t("Center"), I18n.t("Outside")];
+
+    function seed() {
+        root.kind = root.selected.shape-kind;
+        root.shape-w = root.selected.shape-width;
+        root.shape-h = root.selected.shape-height;
+        root.sides = root.selected.shape-sides;
+        root.inner-ratio = root.selected.shape-inner-ratio;
+        root.corner-radius = root.selected.shape-corner-radius;
+        root.corner-top-left = root.selected.shape-corner-top-left;
+        root.corner-top-right = root.selected.shape-corner-top-right;
+        root.corner-bottom-right = root.selected.shape-corner-bottom-right;
+        root.corner-bottom-left = root.selected.shape-corner-bottom-left;
+        root.individual-corners = Math.abs(root.corner-top-left - root.corner-top-right) > 0.0001
+            || Math.abs(root.corner-top-left - root.corner-bottom-right) > 0.0001
+            || Math.abs(root.corner-top-left - root.corner-bottom-left) > 0.0001;
+        root.arc-start = root.selected.shape-arc-start;
+        root.arc-sweep = root.selected.shape-arc-sweep;
+        root.hole-ratio = root.selected.shape-hole-ratio;
+        root.stroke-enabled = root.selected.shape-stroke-enabled;
+        root.stroke-width = root.selected.shape-stroke-width;
+        root.stroke-opacity = root.selected.shape-stroke-opacity;
+        root.stroke-align = root.selected.shape-stroke-align;
+        root.shadow-enabled = root.selected.shape-shadow-enabled;
+        root.shadow-opacity = root.selected.shape-shadow-opacity;
+        root.shadow-offset-x = root.selected.shape-shadow-offset-x;
+        root.shadow-offset-y = root.selected.shape-shadow-offset-y;
+        root.shadow-blur = root.selected.shape-shadow-blur;
+        root.scale = root.selected.scale;
+        root.offset-x = root.selected.offset-x;
+        root.offset-y = root.selected.offset-y;
+        root.rotation = root.selected.rotation;
+        root.clip-opacity = root.selected.opacity;
+    }
+
+    init => { root.seed(); }
+    changed selected => { root.seed(); }
+
+    Section {
+        geometry := SectionHeader {
+            title: I18n.t("Geometry");
+            collapsible: true;
+            summary: root.kind >= 0 && root.kind < 5
+                ? root.kinds[root.kind]
+                : I18n.t("Shape");
+        }
+
+        if geometry.open: SectionBody {
+            Row {
+                label: I18n.t("Shape");
+                Select {
+                    options: root.kinds;
+                    current <=> root.kind;
+                    changed(index) => {
+                        root.set-shape(ClipShapeField.kind, index);
+                        root.commit();
+                    }
+                }
+            }
+
+            Row {
+                label: I18n.t("Size");
+                NumberField {
+                    prefix: "W";
+                    unit: "%";
+                    value: root.shape-w * 100;
+                    minimum: 1;
+                    maximum: 100;
+                    step: 1;
+                    changed(v) => {
+                        root.shape-w = v / 100;
+                        root.set-shape(ClipShapeField.width, root.shape-w);
+                        root.commit();
+                    }
+                }
+                NumberField {
+                    prefix: "H";
+                    unit: "%";
+                    value: root.shape-h * 100;
+                    minimum: 1;
+                    maximum: 100;
+                    step: 1;
+                    changed(v) => {
+                        root.shape-h = v / 100;
+                        root.set-shape(ClipShapeField.height, root.shape-h);
+                        root.commit();
+                    }
+                }
+            }
+
+            if root.kind >= 3: Row {
+                label: I18n.t("Points");
+                NumberField {
+                    value <=> root.sides;
+                    minimum: 3;
+                    maximum: 64;
+                    step: 1;
+                    changed(v) => {
+                        root.set-shape(ClipShapeField.sides, v);
+                        root.commit();
+                    }
+                }
+            }
+
+            if root.kind == 4: Param {
+                label: I18n.t("Inner radius");
+                value <=> root.inner-ratio;
+                minimum: 0.05;
+                maximum: 0.95;
+                step: 0.01;
+                default-value: 0.45;
+                fmt: ParamFormat.fraction;
+                unit: "%";
+                unit-scale: 100;
+                changed(v) => {
+                    root.set-shape(ClipShapeField.inner-ratio, v);
+                    root.commit();
+                }
+            }
+
+            if root.kind != 1: Param {
+                label: I18n.t("Corner radius");
+                value <=> root.corner-radius;
+                minimum: 0;
+                maximum: 0.5;
+                step: 0.01;
+                default-value: 0;
+                fmt: ParamFormat.fraction;
+                unit: "%";
+                unit-scale: 100;
+                changed(v) => {
+                    root.set-shape(ClipShapeField.corner-radius, v);
+                    root.commit();
+                }
+            }
+
+            if root.kind == 0: SwitchRow {
+                label: I18n.t("Individual corners");
+                checked <=> root.individual-corners;
+                toggled(on) => {
+                    if (!on) {
+                        root.set-shape(ClipShapeField.corner-radius, root.corner-top-left);
+                        root.commit();
+                    }
+                }
+            }
+
+            if root.kind == 0 && root.individual-corners: Row {
+                label: I18n.t("Top corners");
+                NumberField {
+                    prefix: "L";
+                    unit: "%";
+                    value: root.corner-top-left * 100;
+                    minimum: 0;
+                    maximum: 50;
+                    step: 1;
+                    changed(v) => {
+                        root.corner-top-left = v / 100;
+                        root.set-shape(ClipShapeField.corner-top-left, root.corner-top-left);
+                        root.commit();
+                    }
+                }
+                NumberField {
+                    prefix: "R";
+                    unit: "%";
+                    value: root.corner-top-right * 100;
+                    minimum: 0;
+                    maximum: 50;
+                    step: 1;
+                    changed(v) => {
+                        root.corner-top-right = v / 100;
+                        root.set-shape(ClipShapeField.corner-top-right, root.corner-top-right);
+                        root.commit();
+                    }
+                }
+            }
+
+            if root.kind == 0 && root.individual-corners: Row {
+                label: I18n.t("Bottom corners");
+                NumberField {
+                    prefix: "L";
+                    unit: "%";
+                    value: root.corner-bottom-left * 100;
+                    minimum: 0;
+                    maximum: 50;
+                    step: 1;
+                    changed(v) => {
+                        root.corner-bottom-left = v / 100;
+                        root.set-shape(ClipShapeField.corner-bottom-left, root.corner-bottom-left);
+                        root.commit();
+                    }
+                }
+                NumberField {
+                    prefix: "R";
+                    unit: "%";
+                    value: root.corner-bottom-right * 100;
+                    minimum: 0;
+                    maximum: 50;
+                    step: 1;
+                    changed(v) => {
+                        root.corner-bottom-right = v / 100;
+                        root.set-shape(ClipShapeField.corner-bottom-right, root.corner-bottom-right);
+                        root.commit();
+                    }
+                }
+            }
+
+            if root.kind == 1: Param {
+                label: I18n.t("Arc start");
+                value <=> root.arc-start;
+                minimum: 0;
+                maximum: 359;
+                step: 1;
+                default-value: 0;
+                fmt: ParamFormat.degrees;
+                unit: "°";
+                changed(v) => { root.set-shape(ClipShapeField.arc-start, v); root.commit(); }
+            }
+
+            if root.kind == 1: Param {
+                label: I18n.t("Arc sweep");
+                value <=> root.arc-sweep;
+                minimum: 1;
+                maximum: 360;
+                step: 1;
+                default-value: 360;
+                fmt: ParamFormat.degrees;
+                unit: "°";
+                changed(v) => { root.set-shape(ClipShapeField.arc-sweep, v); root.commit(); }
+            }
+
+            if root.kind == 1: Param {
+                label: I18n.t("Hole");
+                value <=> root.hole-ratio;
+                minimum: 0;
+                maximum: 0.95;
+                step: 0.01;
+                default-value: 0;
+                fmt: ParamFormat.fraction;
+                unit: "%";
+                unit-scale: 100;
+                changed(v) => { root.set-shape(ClipShapeField.hole-ratio, v); root.commit(); }
+            }
+        }
+    }
+
+    Section {
+        appearance := SectionHeader {
+            title: I18n.t("Appearance");
+            collapsible: true;
+            summary: root.selected.shape-fill-hex;
+        }
+
+        if appearance.open: SectionBody {
+            ColourField {
+                label: I18n.t("Color");
+                value: root.selected.shape-fill;
+                alpha: false;
+                changed(colour) => {
+                    root.set-colour(ClipShapeColourField.fill, colour);
+                    root.commit();
+                }
+            }
+            Param {
+                label: I18n.t("Opacity");
+                value <=> root.clip-opacity;
+                minimum: 0;
+                maximum: 1;
+                step: 0.01;
+                default-value: 1;
+                fmt: ParamFormat.fraction;
+                unit: "%";
+                unit-scale: 100;
+                changed(v) => { root.set(ClipField.opacity, v); root.commit(); }
+            }
+
+            SwitchRow {
+                label: I18n.t("Border");
+                checked <=> root.stroke-enabled;
+                toggled(on) => {
+                    root.set-shape(ClipShapeField.stroke-enabled, on ? 1 : 0);
+                    root.commit();
+                }
+            }
+
+            if root.stroke-enabled: ColourField {
+                label: I18n.t("Border color");
+                value: root.selected.shape-stroke;
+                alpha: false;
+                changed(colour) => {
+                    root.set-colour(ClipShapeColourField.stroke, colour);
+                    root.commit();
+                }
+            }
+
+            if root.stroke-enabled: Param {
+                label: I18n.t("Border width");
+                value <=> root.stroke-width;
+                minimum: 0;
+                maximum: 0.1;
+                step: 0.001;
+                default-value: 0.005;
+                fmt: ParamFormat.fraction;
+                unit: "%";
+                unit-scale: 100;
+                changed(v) => { root.set-shape(ClipShapeField.stroke-width, v); root.commit(); }
+            }
+
+            if root.stroke-enabled: Param {
+                label: I18n.t("Border opacity");
+                value <=> root.stroke-opacity;
+                minimum: 0;
+                maximum: 1;
+                step: 0.01;
+                default-value: 1;
+                fmt: ParamFormat.fraction;
+                unit: "%";
+                unit-scale: 100;
+                changed(v) => { root.set-shape(ClipShapeField.stroke-opacity, v); root.commit(); }
+            }
+
+            if root.stroke-enabled: Row {
+                label: I18n.t("Border alignment");
+                Select {
+                    options: root.stroke-alignments;
+                    current <=> root.stroke-align;
+                    changed(index) => {
+                        root.set-shape(ClipShapeField.stroke-align, index);
+                        root.commit();
+                    }
+                }
+            }
+
+            SwitchRow {
+                label: I18n.t("Drop shadow");
+                checked <=> root.shadow-enabled;
+                toggled(on) => {
+                    root.set-shape(ClipShapeField.shadow-enabled, on ? 1 : 0);
+                    root.commit();
+                }
+            }
+
+            if root.shadow-enabled: ColourField {
+                label: I18n.t("Shadow color");
+                value: root.selected.shape-shadow;
+                alpha: false;
+                changed(colour) => {
+                    root.set-colour(ClipShapeColourField.shadow, colour);
+                    root.commit();
+                }
+            }
+
+            if root.shadow-enabled: Param {
+                label: I18n.t("Shadow opacity");
+                value <=> root.shadow-opacity;
+                minimum: 0;
+                maximum: 1;
+                step: 0.01;
+                default-value: 0.35;
+                fmt: ParamFormat.fraction;
+                unit: "%";
+                unit-scale: 100;
+                changed(v) => { root.set-shape(ClipShapeField.shadow-opacity, v); root.commit(); }
+            }
+
+            if root.shadow-enabled: Row {
+                label: I18n.t("Shadow offset");
+                NumberField {
+                    prefix: "X";
+                    unit: "%";
+                    value: root.shadow-offset-x * 100;
+                    minimum: -50;
+                    maximum: 50;
+                    step: 0.5;
+                    precision: 1;
+                    changed(v) => {
+                        root.shadow-offset-x = v / 100;
+                        root.set-shape(ClipShapeField.shadow-offset-x, root.shadow-offset-x);
+                        root.commit();
+                    }
+                }
+                NumberField {
+                    prefix: "Y";
+                    unit: "%";
+                    value: root.shadow-offset-y * 100;
+                    minimum: -50;
+                    maximum: 50;
+                    step: 0.5;
+                    precision: 1;
+                    changed(v) => {
+                        root.shadow-offset-y = v / 100;
+                        root.set-shape(ClipShapeField.shadow-offset-y, root.shadow-offset-y);
+                        root.commit();
+                    }
+                }
+            }
+
+            if root.shadow-enabled: Param {
+                label: I18n.t("Shadow blur");
+                value <=> root.shadow-blur;
+                minimum: 0;
+                maximum: 0.1;
+                step: 0.001;
+                default-value: 0.015;
+                fmt: ParamFormat.fraction;
+                unit: "%";
+                unit-scale: 100;
+                changed(v) => { root.set-shape(ClipShapeField.shadow-blur, v); root.commit(); }
+            }
+        }
+    }
+
+    Section {
+        transform := SectionHeader {
+            title: I18n.t("Transform");
+            collapsible: true;
+            summary: InspectorFmt.format(ParamFormat.fraction, root.scale)
+                + " · " + InspectorFmt.format(ParamFormat.degrees, root.rotation);
+        }
+
+        if transform.open: SectionBody {
+            Param {
+                label: I18n.t("Scale");
+                value <=> root.scale;
+                minimum: 0.01;
+                maximum: 5;
+                step: 0.01;
+                default-value: 1;
+                fmt: ParamFormat.fraction;
+                unit: "%";
+                unit-scale: 100;
+                changed(v) => { root.set(ClipField.scale, v); root.commit(); }
+            }
+            Row {
+                label: I18n.t("Position");
+                NumberField {
+                    prefix: "X";
+                    unit: "%";
+                    value: root.offset-x * 100;
+                    minimum: -200;
+                    maximum: 200;
+                    step: 0.5;
+                    precision: 1;
+                    changed(v) => {
+                        root.offset-x = v / 100;
+                        root.set(ClipField.offset-x, root.offset-x);
+                        root.commit();
+                    }
+                }
+                NumberField {
+                    prefix: "Y";
+                    unit: "%";
+                    value: root.offset-y * 100;
+                    minimum: -200;
+                    maximum: 200;
+                    step: 0.5;
+                    precision: 1;
+                    changed(v) => {
+                        root.offset-y = v / 100;
+                        root.set(ClipField.offset-y, root.offset-y);
+                        root.commit();
+                    }
+                }
+            }
+            Param {
+                label: I18n.t("Rotation");
+                value <=> root.rotation;
+                minimum: -180;
+                maximum: 180;
+                step: 1;
+                default-value: 0;
+                fmt: ParamFormat.degrees;
+                unit: "°";
+                changed(v) => { root.set(ClipField.rotation, v); root.commit(); }
+            }
+        }
+    }
+}

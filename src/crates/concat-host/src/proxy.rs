@@ -227,6 +227,10 @@ pub fn write(
         }
         encoder.finish().map_err(|error| error.to_string())
     })();
+    // `finish` flushes and closes the container logically, but the Rust
+    // wrapper keeps its file handle until drop. Windows will not rename or
+    // remove that open file, so release it before publishing the partial.
+    drop(encoder);
     match result {
         Ok(()) => std::fs::rename(&partial, target)
             .map_err(|error| format!("{}: {error}", target.display())),

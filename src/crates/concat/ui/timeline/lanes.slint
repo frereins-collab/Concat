@@ -31,6 +31,8 @@ global Paint {
     public pure function mark(kind: ClipKind) -> color {
         return kind == ClipKind.audio ? Theme.kind-audio
             : kind == ClipKind.image ? Theme.kind-image
+            : kind == ClipKind.shape ? Theme.kind-image
+            : kind == ClipKind.spectrum ? Theme.kind-image
             : kind == ClipKind.text ? Theme.kind-text
             : kind == ClipKind.filter ? Theme.kind-filter
             : Theme.kind-video;
@@ -38,6 +40,8 @@ global Paint {
     public pure function well(kind: ClipKind) -> color {
         return kind == ClipKind.audio ? Theme.kind-audio-well
             : kind == ClipKind.image ? Theme.kind-image-well
+            : kind == ClipKind.shape ? Theme.kind-image-well
+            : kind == ClipKind.spectrum ? Theme.kind-image-well
             : kind == ClipKind.text ? Theme.kind-text-well
             : kind == ClipKind.filter ? Theme.kind-filter-well
             : Theme.kind-video-well;
@@ -45,6 +49,8 @@ global Paint {
     public pure function badge(kind: ClipKind) -> Glyph {
         return kind == ClipKind.audio ? Glyph.music
             : kind == ClipKind.image ? Glyph.image
+            : kind == ClipKind.shape ? Glyph.sparkle
+            : kind == ClipKind.spectrum ? Glyph.waveform
             : kind == ClipKind.text ? Glyph.text-mark
             : kind == ClipKind.filter ? Glyph.filter
             : Glyph.film;
@@ -338,7 +344,8 @@ component Clip inherits Rectangle {
         // Before the frames arrive, a picture clip shows its kind's mark the
         // way a bin card does — faint and large, so it reads as a placeholder
         // and not as a badge.
-        if (root.item.kind == ClipKind.video || root.item.kind == ClipKind.image)
+        if (root.item.kind == ClipKind.video || root.item.kind == ClipKind.image
+                || root.item.kind == ClipKind.shape || root.item.kind == ClipKind.spectrum)
             && root.item.strip.frames == 0 && root.width > 40px: Icon {
             x: (parent.width - self.width) / 2;
             y: ((root.banded ? root.frames-h : parent.height) - self.height) / 2;

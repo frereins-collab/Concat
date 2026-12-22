@@ -295,7 +295,16 @@ fn write_recents(config: &Path, entries: &[ProjectInfo]) -> Result<(), String> {
 
 /// Compares paths case-insensitively, because Windows does.
 fn same_path(left: &str, right: &str) -> bool {
-    left.eq_ignore_ascii_case(right)
+    if let (Ok(left), Ok(right)) = (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        return left == right;
+    }
+
+    let normal = |path: &str| {
+        path.replace('\\', "/")
+            .trim_end_matches('/')
+            .to_ascii_lowercase()
+    };
+    normal(left) == normal(right)
 }
 
 /// Turns a project name into something a filesystem will accept. Also used
@@ -425,6 +434,7 @@ mod tests {
     #[test]
     fn paths_compare_case_insensitively() {
         assert!(same_path("D:\\Work\\Film", "d:\\work\\film"));
+        assert!(same_path("D:\\Work\\Film", "d:/work/film/"));
         assert!(!same_path("D:\\Work\\Film", "D:\\Work\\Other"));
     }
 }

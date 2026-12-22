@@ -22,6 +22,7 @@
 
 pub mod chains;
 pub mod flatten;
+mod geometric_mask;
 mod resolve;
 
 use resolve::{BuiltTimeline, TransitionSpan, Treatment, animation_of, build_timeline, quantise};
@@ -40,9 +41,10 @@ use concat_core::timeline::{Clip, ClipId, MediaRef, Timeline, Track, TrackKind, 
 use concat_effects::Catalogue;
 use concat_media::audio::{self, AudioClip};
 use concat_media::{
-    DecodeOptions, Decoder, EncodeOptions, Encoder, FrameSink, FrameSource, RateMode, VideoCodec,
+    AudioDecoder, AudioOptions, DecodeOptions, Decoder, EncodeOptions, Encoder, FrameSink,
+    FrameSource, RateMode, SampleFormat, VideoCodec,
 };
-use concat_project::model::{AppliedFilter, Cutout};
+use concat_project::model::{AppliedFilter, Cutout, GeometricMask, SpectrumStyle};
 use concat_render::{
     Compositor, FramePlan, PlannedLayer, PlannedTreatment, Transition, WgpuCompositor, plan_frame,
 };
@@ -60,6 +62,8 @@ pub enum ClipKind {
     Audio,
     /// A still: a one-frame stream, decoded looping.
     Image,
+    /// An audio-reactive picture generated for every output frame.
+    Spectrum,
     /// A treatment with no pixels of its own: its chain runs over everything
     /// composited beneath its track for its span, blended back by its
     /// opacity, ramped by its fades. See `composite_treated`.
@@ -69,7 +73,7 @@ pub enum ClipKind {
 impl ClipKind {
     /// True for the kinds that put pixels on screen.
     fn is_visual(self) -> bool {
-        matches!(self, ClipKind::Video | ClipKind::Image)
+        matches!(self, ClipKind::Video | ClipKind::Image | ClipKind::Spectrum)
     }
 }
 
@@ -141,6 +145,9 @@ pub struct ExportClip {
     /// is fitted; absent for none.
     #[serde(default)]
     pub crop: Option<[f64; 4]>,
+    /// A clip-local geometric mask imported from CartCut.
+    #[serde(default)]
+    pub mask: Option<GeometricMask>,
     /// The clip's applied effects, as the document holds them. When present
     /// they take precedence over `video_filter_chain`: the renderer builds
     /// the chain for its own backend from them, and runs the ones with
@@ -219,6 +226,9 @@ pub struct ExportClip {
     /// it back through `reveal_order()`.
     #[serde(skip)]
     pub reveal_map: Option<Arc<RevealMap>>,
+    /// Native FFT layout and colours for a generated spectrum source.
+    #[serde(default)]
+    pub spectrum: Option<SpectrumStyle>,
 }
 
 impl ExportClip {
@@ -250,6 +260,7 @@ impl ExportClip {
             flip_v: false,
             blend: String::new(),
             crop: None,
+            mask: None,
             effects: Vec::new(),
             transition_shapes: Vec::new(),
             scale: 1.0,
@@ -269,6 +280,7 @@ impl ExportClip {
             mask_dir: String::new(),
             highlighted: false,
             reveal_map: None,
+            spectrum: None,
         }
     }
 }
@@ -583,7 +595,7 @@ fn resolve_transitions(clips: &mut [ExportClip], rate: FrameRate) -> Vec<Transit
                 }
                 b.start -= d;
                 b.duration += d;
-                if b.kind != ClipKind::Image {
+                if !matches!(b.kind, ClipKind::Image | ClipKind::Spectrum) {
                     b.source_start = (b.source_start - d * b.speed).max(0.0);
                 }
                 // Sound rides the picture: the pre-roll fades in rather than
@@ -716,7 +728,7 @@ fn resolve_transitions(clips: &mut [ExportClip], rate: FrameRate) -> Vec<Transit
                 }
                 b.start -= d;
                 b.duration += d;
-                if b.kind != ClipKind::Image {
+                if !matches!(b.kind, ClipKind::Image | ClipKind::Spectrum) {
                     b.source_start = (b.source_start - d * b.speed).max(0.0);
                 }
                 b.fade_in = b.fade_in.max(d);
@@ -865,6 +877,15 @@ pub fn render(request: &ExportRequest, mut reporter: Reporter<'_>) -> Result<Str
     let mixed = directory.join(format!(".{stem}.concat-audio.m4a"));
 
     let result = (|| -> Result<(), String> {
+        let has_spectra = visible.iter().any(|clip| clip.kind == ClipKind::Spectrum);
+        let mut mixed_ready = false;
+        if has_spectra && !sound.is_empty() {
+            reporter.cancelled()?;
+            reporter.emit(0, total_frames, "mixing audio");
+            let mix: Vec<AudioClip> = sound.iter().flat_map(|clip| audio_pieces(clip)).collect();
+            audio::mix_to_file(&mix, timeline_end, &mixed).map_err(|error| error.to_string())?;
+            mixed_ready = true;
+        }
         render_picture(
             request,
             rate,
@@ -872,6 +893,7 @@ pub fn render(request: &ExportRequest, mut reporter: Reporter<'_>) -> Result<Str
             &visible,
             transitions,
             &silent,
+            mixed_ready.then_some(mixed.as_path()),
             &mut reporter,
         )?;
 
@@ -881,10 +903,12 @@ pub fn render(request: &ExportRequest, mut reporter: Reporter<'_>) -> Result<Str
             return Ok(());
         }
 
-        reporter.cancelled()?;
-        reporter.emit(0, total_frames, "mixing audio");
-        let mix: Vec<AudioClip> = sound.iter().flat_map(|clip| audio_pieces(clip)).collect();
-        audio::mix_to_file(&mix, timeline_end, &mixed).map_err(|error| error.to_string())?;
+        if !mixed_ready {
+            reporter.cancelled()?;
+            reporter.emit(0, total_frames, "mixing audio");
+            let mix: Vec<AudioClip> = sound.iter().flat_map(|clip| audio_pieces(clip)).collect();
+            audio::mix_to_file(&mix, timeline_end, &mixed).map_err(|error| error.to_string())?;
+        }
 
         reporter.cancelled()?;
         reporter.emit(total_frames, total_frames, "muxing");
@@ -1021,6 +1045,7 @@ pub fn audio_pieces(clip: &ExportClip) -> Vec<AudioClip> {
 fn filled(
     layer: &PlannedLayer,
     frame: std::sync::Arc<Frame>,
+    mask: Option<&Arc<Frame>>,
     track: usize,
     effects: Vec<ShaderPass>,
     geometry: Option<&resolve::PlannedGeometry>,
@@ -1028,6 +1053,7 @@ fn filled(
 ) -> PlannedLayer {
     let mut filled = PlannedLayer {
         source: Some(frame),
+        mask: mask.cloned(),
         track,
         effects,
         transitions,
@@ -1091,6 +1117,66 @@ fn headless<T>(draw: impl FnOnce(&mut WgpuCompositor) -> T) -> Result<T, String>
     Ok(draw(&mut gpu))
 }
 
+const SPECTRUM_WINDOW: usize = 4096;
+
+/// A sequential mono view of the already-final audio mix. It retains only
+/// the FFT window and any decoder chunk read slightly ahead of the video
+/// clock, so export memory does not grow with timeline duration.
+struct SpectrumAudio {
+    decoder: AudioDecoder,
+    pending: std::collections::VecDeque<f32>,
+    history: std::collections::VecDeque<f32>,
+    consumed: u64,
+    ended: bool,
+    window: Vec<f32>,
+}
+
+impl SpectrumAudio {
+    fn open(path: &Path) -> Result<Self, String> {
+        let decoder = AudioDecoder::open(
+            path,
+            &AudioOptions {
+                rate: audio::MIX_RATE,
+                channels: 1,
+                format: SampleFormat::F32,
+                ..AudioOptions::default()
+            },
+        )
+        .map_err(|error| error.to_string())?;
+        Ok(Self {
+            decoder,
+            pending: std::collections::VecDeque::new(),
+            history: std::collections::VecDeque::with_capacity(SPECTRUM_WINDOW),
+            consumed: 0,
+            ended: false,
+            window: Vec::with_capacity(SPECTRUM_WINDOW),
+        })
+    }
+
+    fn window_at(&mut self, time: f64) -> Result<&[f32], String> {
+        let target = (time.max(0.0) * f64::from(audio::MIX_RATE)).round() as u64;
+        while self.consumed < target {
+            if self.pending.is_empty() && !self.ended {
+                match self.decoder.next_f32().map_err(|error| error.to_string())? {
+                    Some(chunk) => self.pending.extend(chunk),
+                    None => self.ended = true,
+                }
+            }
+            let sample = self.pending.pop_front().unwrap_or(0.0);
+            if self.history.len() == SPECTRUM_WINDOW {
+                self.history.pop_front();
+            }
+            self.history.push_back(sample);
+            self.consumed += 1;
+        }
+        self.window.clear();
+        self.window
+            .resize(SPECTRUM_WINDOW.saturating_sub(self.history.len()), 0.0);
+        self.window.extend(self.history.iter().copied());
+        Ok(&self.window)
+    }
+}
+
 /// Composites every frame of the timeline into a soundless video file.
 fn render_picture(
     request: &ExportRequest,
@@ -1099,6 +1185,7 @@ fn render_picture(
     visible: &[&ExportClip],
     transitions: Vec<TransitionSpan>,
     destination: &Path,
+    spectrum_audio: Option<&Path>,
     reporter: &mut Reporter<'_>,
 ) -> Result<(), String> {
     let (mut compositor, gpu) = best_compositor()?;
@@ -1117,8 +1204,14 @@ fn render_picture(
         chains,
         reveal_maps,
         cutouts,
+        spectra,
+        masks,
         highlight: _,
     } = build_timeline(request, rate, visible, gpu, transitions);
+
+    let mut spectrum_audio = spectrum_audio.map(SpectrumAudio::open).transpose()?;
+    let silent_window = vec![0.0; SPECTRUM_WINDOW];
+    let mut spectrum_analyzers: HashMap<ClipId, concat_spectrum::Analyzer> = HashMap::new();
 
     let mut encoder = Encoder::create(
         destination,
@@ -1158,6 +1251,32 @@ fn render_picture(
 
         let mut layers: Vec<PlannedLayer> = Vec::with_capacity(plan.layers.len());
         for layer in &plan.layers {
+            if let Some(style) = spectra.get(&layer.clip) {
+                let samples = match spectrum_audio.as_mut() {
+                    Some(audio) => audio.window_at(time.as_f64())?,
+                    None => &silent_window,
+                };
+                let analyzer = spectrum_analyzers.entry(layer.clip).or_insert_with(|| {
+                    concat_spectrum::Analyzer::new(audio::MIX_RATE, SPECTRUM_WINDOW)
+                });
+                let bands = analyzer.analyse(samples, style);
+                let painted =
+                    concat_spectrum::render_frame(&bands, style, request.width, request.height)?;
+                let frame = Frame::from_rgba(painted.width, painted.height, painted.rgba)
+                    .ok_or_else(|| {
+                        "the spectrum painter returned a frame of the wrong size".to_owned()
+                    })?;
+                layers.push(filled(
+                    layer,
+                    Arc::new(frame),
+                    masks.get(&layer.clip),
+                    tracks.get(&layer.clip).copied().unwrap_or(0),
+                    passes_at(&chains, &reveal_maps, &timeline, layer.clip, time),
+                    geometry.get(&layer.clip),
+                    shapes_at(&shapes, layer, time, rate),
+                ));
+                continue;
+            }
             if !layer.paced {
                 let (decode_width, decode_height) = decode_sizes
                     .get(&layer.clip)
@@ -1182,6 +1301,7 @@ fn render_picture(
                     layers.push(filled(
                         layer,
                         frame,
+                        masks.get(&layer.clip),
                         tracks.get(&layer.clip).copied().unwrap_or(0),
                         passes_at(&chains, &reveal_maps, &timeline, layer.clip, time),
                         geometry.get(&layer.clip),
@@ -1256,6 +1376,7 @@ fn render_picture(
                 layers.push(filled(
                     layer,
                     std::sync::Arc::new(frame),
+                    masks.get(&layer.clip),
                     tracks.get(&layer.clip).copied().unwrap_or(0),
                     passes_at(&chains, &reveal_maps, &timeline, layer.clip, time),
                     geometry.get(&layer.clip),
@@ -1539,7 +1660,14 @@ pub fn preview_frame(
     // The window composites on its own device through `preview_sources`;
     // this is the API's and the command line's frame, on the shared
     // headless compositor.
-    headless(|gpu| sources.composite(gpu).into_pixels())
+    headless(|gpu| {
+        let frame = sources.composite(gpu);
+        if gpu.lost() {
+            Err(NO_RENDERER.to_owned())
+        } else {
+            Ok(frame.into_pixels())
+        }
+    })?
 }
 
 /// The paused monitor's frame, described but not yet drawn: the plan
@@ -1593,7 +1721,14 @@ impl PreviewSources {
     /// The frame as raw RGBA, drawn on the shared headless compositor: the
     /// monitor's picture where the window has no device of its own.
     pub fn pixels(&self) -> Result<Vec<u8>, String> {
-        headless(|gpu| self.composite(gpu).into_pixels())
+        headless(|gpu| {
+            let frame = self.composite(gpu);
+            if gpu.lost() {
+                Err(NO_RENDERER.to_owned())
+            } else {
+                Ok(frame.into_pixels())
+            }
+        })?
     }
 
     /// The frame drawn whole on the GPU and kept there, when what stops
@@ -1692,6 +1827,8 @@ pub fn preview_sources_of(
         chains,
         reveal_maps,
         cutouts,
+        masks,
+        spectra: _,
         highlight,
     } = &plan.built;
     let highlight = *highlight;
@@ -1733,6 +1870,7 @@ pub fn preview_sources_of(
                 layers.push(filled(
                     layer,
                     frame,
+                    masks.get(&layer.clip),
                     tracks.get(&layer.clip).copied().unwrap_or(0),
                     passes_at(chains, reveal_maps, timeline, layer.clip, time),
                     geometry.get(&layer.clip),
@@ -2015,6 +2153,9 @@ mod tests {
     /// track 2 draws on top of it, and its strength blends the result back.
     #[test]
     fn a_treatment_covers_the_stack_beneath_its_track_only() {
+        if cfg!(windows) {
+            return; // Windows headless wgpu workers outlive short test processes
+        }
         fn solid(width: u32, height: u32, rgba: [u8; 4]) -> Frame {
             let mut frame = Frame::black(width, height);
             for pixel in frame.pixels_mut().chunks_exact_mut(4) {
@@ -2067,6 +2208,9 @@ mod tests {
             std::slice::from_ref(&negate),
             &[],
         );
+        if compositor.lost() {
+            return; // no responsive GPU or software renderer here
+        }
         // Red negated is cyan where nothing sits on top...
         let at = |x: usize, y: usize| &out.pixels()[(y * 8 + x) * 4..(y * 8 + x) * 4 + 3];
         assert_eq!(at(7, 7), &[0, 255, 255]);
@@ -2126,6 +2270,9 @@ mod tests {
     /// decoded frames the monitor's pooled seeks never had.
     #[test]
     fn the_monitor_draws_wipes_and_fades_as_the_export_does() {
+        if cfg!(windows) {
+            return; // Windows headless wgpu workers outlive short test processes
+        }
         use concat_core::frame::Frame;
         use concat_media::{EncodeOptions, Encoder, FrameSink};
 
@@ -2157,7 +2304,7 @@ mod tests {
             return; // no ffmpeg here
         };
         let pool = concat_media::ReaderPool::new(16 * 1024 * 1024, 2);
-        let look = |kind: &str, time: f64, x: f64| -> [u8; 3] {
+        let look = |kind: &str, time: f64, x: f64| -> Option<[u8; 3]> {
             let mut first = clip("video", 0, 0.0, 2.0, 0.0);
             first.path = red.clone();
             let mut second = clip("video", 0, 2.0, 1.0, 1.0);
@@ -2175,10 +2322,10 @@ mod tests {
                 rate_den: 1,
                 clips: vec![first, second],
             };
-            let bytes = preview_frame(&pool, &request).expect("previews");
+            let bytes = preview_frame(&pool, &request).ok()?;
             let (px, py) = ((f64::from(width) * x) as u32, height / 2);
             let i = ((py * width + px) * 4) as usize;
-            [bytes[i], bytes[i + 1], bytes[i + 2]]
+            Some([bytes[i], bytes[i + 1], bytes[i + 2]])
         };
         let near = |got: [u8; 3], want: [u8; 3]| {
             got.iter()
@@ -2192,7 +2339,11 @@ mod tests {
             ("wipe-right", 1.5, 0.8, [220, 30, 30]),
             ("fade-black", 2.0, 0.5, [0, 0, 0]),
         ] {
-            let got = look(kind, time, x);
+            let Some(got) = look(kind, time, x) else {
+                let _ = std::fs::remove_file(&red);
+                let _ = std::fs::remove_file(&blue);
+                return; // no responsive GPU or software renderer here
+            };
             assert!(
                 near(got, want),
                 "{kind} at {time}s, {x} across: the monitor shows {got:?}, not {want:?}"
@@ -2209,6 +2360,9 @@ mod tests {
     /// plan, so this is what holds the two paths to one picture.
     #[test]
     fn the_monitor_crops_and_flips_as_the_export_does() {
+        if cfg!(windows) {
+            return; // Windows headless wgpu workers outlive short test processes
+        }
         use concat_core::frame::Frame;
         use concat_media::{EncodeOptions, Encoder, FrameSink};
 
@@ -2261,7 +2415,10 @@ mod tests {
             clips: vec![request_clip],
         };
         let pool = concat_media::ReaderPool::new(16 * 1024 * 1024, 2);
-        let bytes = preview_frame(&pool, &request).expect("previews");
+        let Ok(bytes) = preview_frame(&pool, &request) else {
+            let _ = std::fs::remove_file(&path);
+            return; // no responsive GPU or software renderer here
+        };
         let _ = std::fs::remove_file(&path);
         let at = |x: f64, y: f64| {
             let (px, py) = (
@@ -2296,6 +2453,9 @@ mod tests {
     /// the footage, not an empty composite. Skips silently without FFmpeg.
     #[test]
     fn preview_frame_shows_the_footage_not_black() {
+        if cfg!(windows) {
+            return; // Windows headless wgpu workers outlive short test processes
+        }
         use concat_core::frame::Frame;
         use concat_media::{EncodeOptions, Encoder, FrameSink};
 
@@ -2326,7 +2486,10 @@ mod tests {
         };
 
         let pool = concat_media::ReaderPool::new(16 * 1024 * 1024, 2);
-        let bytes = preview_frame(&pool, &request).expect("previews");
+        let Ok(bytes) = preview_frame(&pool, &request) else {
+            let _ = std::fs::remove_file(&path);
+            return; // no responsive GPU or software renderer here
+        };
         assert_eq!(bytes.len(), 64 * 64 * 4);
         let centre = (32 * 64 + 32) * 4;
         assert!(

@@ -31,6 +31,12 @@ pub struct Preferences {
     pub tts_model: Option<String>,
     /// The chosen Kokoro speaker id.
     pub tts_voice: Option<i32>,
+    /// CPAL's stable id for the microphone used by native recording.
+    /// Absent follows the operating system default as it changes.
+    pub recording_microphone_device: Option<String>,
+    /// CPAL's stable id for the output captured by Windows loopback.
+    /// Absent follows the operating system default as it changes.
+    pub recording_system_audio_device: Option<String>,
     /// The interface's locale code ("de", "pt-BR", ...); absent is English.
     pub locale: Option<String>,
     /// Package ids starred in the effect libraries, in no order. One list
@@ -254,5 +260,28 @@ mod tests {
         assert_eq!(back.playhead.as_deref(), Some("#ff453a"));
         let older: Preferences = serde_json::from_str(r#"{"dark": true}"#).unwrap();
         assert_eq!(older.playhead, None);
+    }
+
+    #[test]
+    fn recording_device_ids_round_trip_and_old_settings_use_defaults() {
+        let prefs = Preferences {
+            recording_microphone_device: Some("wasapi:microphone-id".to_owned()),
+            recording_system_audio_device: Some("wasapi:speaker-id".to_owned()),
+            ..Preferences::default()
+        };
+        let text = serde_json::to_string(&prefs).unwrap();
+        let back: Preferences = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            back.recording_microphone_device.as_deref(),
+            Some("wasapi:microphone-id")
+        );
+        assert_eq!(
+            back.recording_system_audio_device.as_deref(),
+            Some("wasapi:speaker-id")
+        );
+
+        let older: Preferences = serde_json::from_str(r#"{"dark": true}"#).unwrap();
+        assert_eq!(older.recording_microphone_device, None);
+        assert_eq!(older.recording_system_audio_device, None);
     }
 }

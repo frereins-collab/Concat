@@ -154,6 +154,7 @@ impl Titles {
                     flip_h: clip.flip_h,
                     flip_v: clip.flip_v,
                     blend: clip.blend.clone(),
+                    mask: clip.mask.clone(),
                     effects: clip.video_effects.clone(),
                     scale: clip.scale,
                     offset_x: clip.offset_x,

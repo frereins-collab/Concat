@@ -13,7 +13,7 @@
 /// and a filter has no file either — it is a preset dragged from the library's
 /// Filters page that covers a span of time and treats whatever plays under it,
 /// the way a filter bar does in the consumer editors.
-export enum ClipKind { video, audio, image, text, filter }
+export enum ClipKind { video, audio, image, text, shape, spectrum, filter }
 
 /// What a press on a clip means. One tool since the razor went - a cut
 /// is made at the playhead, by B or the tray - and the type stays for the
@@ -247,6 +247,33 @@ export enum ClipTextField {
     content, font-family, color, stroke-color, background,
 }
 
+/// Vector-shape properties that use a number in the inspector. The kind is
+/// the zero-based row in rectangle, ellipse, triangle, polygon, star order.
+export enum ClipShapeField {
+    kind, width, height, sides, inner-ratio,
+    corner-radius, corner-top-left, corner-top-right, corner-bottom-right, corner-bottom-left,
+    arc-start, arc-sweep, hole-ratio,
+    stroke-enabled, stroke-width, stroke-opacity, stroke-align,
+    shadow-enabled, shadow-opacity, shadow-offset-x, shadow-offset-y, shadow-blur,
+}
+
+/// The three colour wells in the shape inspector.
+export enum ClipShapeColourField {
+    fill, stroke, shadow,
+}
+
+/// Audio-reactive spectrum properties edited as numbers. `mode` is the
+/// zero-based row in bars, mirror, radial order.
+export enum ClipSpectrumField {
+    mode, bars, min-frequency, max-frequency, smoothing, sensitivity, gap,
+    width, height,
+}
+
+/// The gradient and backdrop colour wells in the spectrum inspector.
+export enum ClipSpectrumColourField {
+    low, high, background,
+}
+
 /// The selected clip, flattened for the inspector.
 ///
 /// One struct rather than a model of one, because there is either a selection
@@ -279,6 +306,53 @@ export struct SelectedClipData {
     stretch-x: float,
     stretch-y: float,
     opacity: float,
+
+    // the generated vector overlay, when this is a shape clip
+    shape-kind: int,
+    shape-fill: color,
+    shape-fill-hex: string,
+    shape-width: float,
+    shape-height: float,
+    shape-sides: int,
+    shape-inner-ratio: float,
+    shape-corner-radius: float,
+    shape-corner-top-left: float,
+    shape-corner-top-right: float,
+    shape-corner-bottom-right: float,
+    shape-corner-bottom-left: float,
+    shape-arc-start: float,
+    shape-arc-sweep: float,
+    shape-hole-ratio: float,
+    shape-stroke-enabled: bool,
+    shape-stroke: color,
+    shape-stroke-hex: string,
+    shape-stroke-width: float,
+    shape-stroke-opacity: float,
+    shape-stroke-align: int,
+    shape-shadow-enabled: bool,
+    shape-shadow: color,
+    shape-shadow-hex: string,
+    shape-shadow-opacity: float,
+    shape-shadow-offset-x: float,
+    shape-shadow-offset-y: float,
+    shape-shadow-blur: float,
+
+    // the generated audio-reactive overlay, when this is a spectrum clip
+    spectrum-mode: int,
+    spectrum-bars: int,
+    spectrum-min-frequency: float,
+    spectrum-max-frequency: float,
+    spectrum-smoothing: float,
+    spectrum-sensitivity: float,
+    spectrum-gap: float,
+    spectrum-width: float,
+    spectrum-height: float,
+    spectrum-low: color,
+    spectrum-low-hex: string,
+    spectrum-high: color,
+    spectrum-high-hex: string,
+    spectrum-background: color,
+    spectrum-background-hex: string,
 
     // sound — everything but a still
     /// linear gain; the fader works in decibels and converts

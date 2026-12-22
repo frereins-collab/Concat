@@ -46,7 +46,7 @@ use concat_host::export::{self, Exporter};
 use concat_host::preview::{FrameSpec, Monitor};
 use concat_host::session::EditorView;
 use concat_host::templates::{self, SlotFill};
-use concat_host::{ProjectInfo, Session, Titles, media, projects};
+use concat_host::{ProjectInfo, Session, Shapes, Titles, media, projects};
 use concat_project::Command;
 use concat_project::model::VideoSettings;
 
@@ -154,6 +154,7 @@ pub struct Api {
     /// and a window it is embedded in.
     open: OpenProjects,
     titles: Titles,
+    shapes: Shapes,
     cutouts: Arc<Cutouts>,
     monitor: Monitor,
     exporter: Exporter,
@@ -175,6 +176,7 @@ impl Api {
     pub fn with_dirs(dirs: AppDirs, events: EventSink) -> Api {
         Api {
             titles: Titles::new(&dirs),
+            shapes: Shapes::new(&dirs),
             cutouts: Arc::new(Cutouts::new(&dirs.data)),
             monitor: Monitor::new(),
             exporter: Exporter::new(),
@@ -570,8 +572,8 @@ impl Api {
                 .into_iter()
                 .filter(|(_, request)| Cutouts::outstanding(request) != 0)
                 .collect();
-        let titles = self.title_clips(session, width, height);
-        let mut request = export::request(session, &host_spec, titles);
+        let generated = self.generated_clips(session, width, height);
+        let mut request = export::request(session, &host_spec, generated);
         request.width = width;
         request.height = height;
         request.rate_num = rate_num;
@@ -618,14 +620,22 @@ impl Api {
         Ok(())
     }
 
-    /// The timeline's titles painted for a `width` × `height` frame, as
-    /// the stills that stand in for them.
-    fn title_clips(&self, session: &Session, width: u32, height: u32) -> Vec<ExportClip> {
-        self.titles
+    /// The timeline's titles and vector shapes painted for the requested
+    /// frame, as the stills that stand in for them.
+    fn generated_clips(&self, session: &Session, width: u32, height: u32) -> Vec<ExportClip> {
+        let mut clips: Vec<_> = self
+            .titles
             .clips(session.project(), width, height)
             .into_iter()
             .map(|title| title.clip)
-            .collect()
+            .collect();
+        clips.extend(
+            self.shapes
+                .clips(session.project(), width, height)
+                .into_iter()
+                .map(|shape| shape.clip),
+        );
+        clips
     }
 
     /// [`Request::PreviewFrame`] with an output: the paused monitor's true
@@ -677,7 +687,7 @@ impl Api {
         let (width, height) = size.unwrap_or((settings.width, settings.height));
         let (width, height) = checked_size(width, height)?;
         let mut clips = session.flattened_clips();
-        clips.extend(self.title_clips(session, width, height));
+        clips.extend(self.generated_clips(session, width, height));
         let pixels = self
             .monitor
             .frame(
@@ -1042,7 +1052,10 @@ mod tests {
             name: name.to_owned(),
             video: None,
         }));
-        format!("{location}/{name}")
+        Path::new(&location)
+            .join(name)
+            .to_string_lossy()
+            .into_owned()
     }
 
     #[test]
@@ -1121,7 +1134,10 @@ mod tests {
         assert_eq!(created.settings.width, 1080);
         assert_eq!(created.settings.height, 1920);
         assert_eq!(created.settings.rate_num, 60);
-        let path = format!("{location}/Round trip");
+        let path = Path::new(&location)
+            .join("Round trip")
+            .to_string_lossy()
+            .into_owned();
         assert!(projects::is_project(Path::new(&path)));
 
         let added = view(ok(api.dispatch(Request::EditApply {

@@ -51,7 +51,7 @@ use concat_core::animate::{Ease, Key, Track};
 use serde::Deserialize;
 
 /// Every clip is decoded to this rate; the callback resamples to the device.
-const PCM_RATE: u32 = 48_000;
+pub const PCM_RATE: u32 = 48_000;
 
 /// Decoded spans kept mapped beyond the current clip set. Enough that
 /// undo/redo across a few edits never re-decodes; small enough that a long
@@ -455,6 +455,41 @@ impl Playback {
         self.shared.playing.load(Ordering::Relaxed)
     }
 
+    /// The audible timeline mix immediately before `end`, as mono 48 kHz
+    /// samples. This reads the same decoded spans and gain envelope as the
+    /// output callback, but never touches the audio device. A spectrum can
+    /// therefore follow a paused seek as well as playback without doing FFT
+    /// work in the real-time callback.
+    pub fn mixed_samples_ending_at(&self, end: f64, frames: usize) -> Vec<f32> {
+        let clips = locked(&self.last_active);
+        let start = end.max(0.0) - frames as f64 / f64::from(PCM_RATE);
+        (0..frames)
+            .map(|sample| {
+                let position = start + sample as f64 / f64::from(PCM_RATE);
+                let mut mono = 0.0f32;
+                for clip in clips.iter() {
+                    let local = position - clip.start;
+                    if local < 0.0 || local >= clip.duration {
+                        continue;
+                    }
+                    let gain = gain_at(clip, local);
+                    if gain <= 0.0 {
+                        continue;
+                    }
+                    let read = local * f64::from(PCM_RATE);
+                    let index = read.floor() as u64;
+                    let fraction = (read - read.floor()) as f32;
+                    let channel = |side| {
+                        clip.pcm.sample(index, side) * (1.0 - fraction)
+                            + clip.pcm.sample(index + 1, side) * fraction
+                    };
+                    mono += gain * (channel(0) + channel(1)) * 0.5;
+                }
+                mono.clamp(-1.0, 1.0)
+            })
+            .collect()
+    }
+
     /// Replaces the audible clip set.
     ///
     /// Anything already decoded plays immediately; anything new joins the
@@ -846,7 +881,10 @@ fn supervise_stream(
             .default_output_device()
             .ok_or_else(|| "no audio output device".to_owned())
             .and_then(|device| {
-                let name = device.name().unwrap_or_default();
+                let name = device
+                    .description()
+                    .map(|description| description.name().to_owned())
+                    .unwrap_or_default();
                 build_stream(&device, &rx, &shared, &events, &last_active).map(|s| (s, name))
             });
 
@@ -872,7 +910,12 @@ fn supervise_stream(
                     }
                     let current = cpal::default_host()
                         .default_output_device()
-                        .and_then(|d| d.name().ok());
+                        .and_then(|device| {
+                            device
+                                .description()
+                                .ok()
+                                .map(|description| description.name().to_owned())
+                        });
                     if let Some(current) = current
                         && current != device_name
                     {
@@ -974,7 +1017,7 @@ where
     use cpal::traits::{DeviceTrait, StreamTrait};
 
     let channels = config.channels as usize;
-    let step = 1.0 / f64::from(config.sample_rate.0);
+    let step = 1.0 / f64::from(config.sample_rate);
 
     // Seed from the world as it is, not from zero: a stream rebuilt mid-
     // playback resumes the same clips at the shared clock's position.

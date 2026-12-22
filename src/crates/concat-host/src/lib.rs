@@ -19,6 +19,7 @@
 //! and cancels through flags, and the caller decides which thread it runs on.
 
 pub mod brush;
+pub mod cartcut;
 pub mod cutout;
 pub mod dirs;
 pub mod enhance;
@@ -31,8 +32,11 @@ pub mod playback;
 pub mod preview;
 pub mod projects;
 pub mod proxy;
+pub mod recording;
 pub mod reverse;
 pub mod session;
+pub mod shapes;
+pub mod spectra;
 pub mod templates;
 pub mod titles;
 
@@ -44,6 +48,8 @@ pub use jobs::{Job, SingleFlight};
 pub use projects::ProjectInfo;
 pub use reverse::{ReverseRequest, Reversers};
 pub use session::{EditorView, Session, SettingsView};
+pub use shapes::{ShapeClip, Shapes};
+pub use spectra::{Spectra, SpectrumClip};
 pub use titles::{TitleClip, Titles};
 
 /// The one scheduler every decode for the screen goes through: the

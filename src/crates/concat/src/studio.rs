@@ -593,6 +593,8 @@ pub struct Models {
     pub speech_sample_details: Rc<VecModel<SharedString>>,
     pub transcribers: Rc<VecModel<ModelData>>,
     pub voices: Rc<VecModel<ModelData>>,
+    pub microphone_devices: Rc<VecModel<SharedString>>,
+    pub system_audio_devices: Rc<VecModel<SharedString>>,
     pub seats: Rc<VecModel<SeatBox>>,
     pub dividers: Rc<VecModel<DockDivider>>,
     pub recents: Rc<VecModel<RecentProjectData>>,
@@ -640,6 +642,8 @@ impl Models {
             speech_sample_details: Rc::new(VecModel::default()),
             transcribers: Rc::new(VecModel::default()),
             voices: Rc::new(VecModel::default()),
+            microphone_devices: Rc::new(VecModel::default()),
+            system_audio_devices: Rc::new(VecModel::default()),
             seats: Rc::new(VecModel::default()),
             dividers: Rc::new(VecModel::default()),
             recents: Rc::new(VecModel::default()),
@@ -689,6 +693,9 @@ pub struct Studio {
 
     // ── the bin ──
     pub media: crate::panes::media_bin::MediaBin,
+    /// Interrupted captures recovered at startup and imported into the next
+    /// project that opens.
+    pending_recordings: Vec<std::path::PathBuf>,
     /// Decoded art by media id, and the ids a worker is decoding for.
     pub peaks: HashMap<String, Arc<Pyramid>>,
     /// Filmstrips by media id: the picture, how many frames are in it, one
@@ -902,6 +909,10 @@ fn kind_of(clip: &Clip) -> ClipKind {
         model::ClipKind::Audio => ClipKind::Audio,
         model::ClipKind::Image => ClipKind::Image,
         model::ClipKind::Text => ClipKind::Text,
+        // Until the timeline palette gains its own mark, a generated shape
+        // wears the image mark: both are silent pictures in the compositor.
+        model::ClipKind::Shape => ClipKind::Shape,
+        model::ClipKind::Spectrum => ClipKind::Spectrum,
         model::ClipKind::Layer => ClipKind::Filter,
     }
 }
@@ -1129,24 +1140,8 @@ fn import_cube(dir: &std::path::Path, path: &std::path::Path) -> Result<String, 
     }
     let id = format!("user.{slug}");
     let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
-    let lut = concat_effects::cube::parse(&text)?;
-    let folder = dir.join(&id);
-    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
     let name = stem.trim().to_owned();
-    let manifest = format!(
-        "format = {}\n\n[effect]\nid = \"{id}\"\nname = {name:?}\nkind = \"filter\"\ncategory = \"Imported\"\n\
-         description = \"A look imported from a .cube table.\"\n\n[lut]\nfile = \"look.cube\"\n\n\
-         [ffmpeg]\nchain = \"lut3d=file={{lut}}\"\n\n[wgsl]\nentry = \"effect.wgsl\"\n",
-        concat_effects::FORMAT
-    );
-    std::fs::write(folder.join("effect.toml"), manifest).map_err(|error| error.to_string())?;
-    std::fs::write(
-        folder.join("effect.wgsl"),
-        "// The table, and nothing else; the host mixes it by intensity.\n\
-         fn effect(uv: vec2<f32>) -> vec4<f32> {\n    let c = sample(uv);\n    return vec4<f32>(lut(c.rgb), c.a);\n}\n",
-    )
-    .map_err(|error| error.to_string())?;
-    std::fs::write(folder.join("look.cube"), &text).map_err(|error| error.to_string())?;
+    let (folder, lut) = concat_effects::cube::write_package(dir, &id, &name, &text)?;
     // The card still: the reference picture through the table, the same
     // arithmetic the GPU's sampler does. Read through Slint's decoder from
     // a copy on disk, since the bytes live in the binary.
@@ -1513,7 +1508,8 @@ fn label_of(id: &str) -> String {
 impl Studio {
     /// A window with nothing open: the launch screen, with the recents list
     /// read off disk.
-    pub fn new(host: Host) -> Self {
+    pub fn new(mut host: Host) -> Self {
+        let recording_recovery = std::mem::take(&mut host.recording_recovery);
         let prefs = Preferences::load(&host.dirs);
         // The words first, so everything published from here on is in
         // the remembered language.
@@ -1530,6 +1526,7 @@ impl Studio {
             dirty: false,
             autosave: slint::Timer::default(),
             media: crate::panes::media_bin::MediaBin::default(),
+            pending_recordings: recording_recovery.files,
             peaks: HashMap::new(),
             strips: HashMap::new(),
             windows: HashMap::new(),
@@ -1604,6 +1601,23 @@ impl Studio {
         studio.handle(crate::panes::Msg::Settings(
             crate::panes::settings::SettingsMsg::Restore,
         ));
+        if !studio.pending_recordings.is_empty() || !recording_recovery.errors.is_empty() {
+            let recovered = studio.pending_recordings.len();
+            let failed = recording_recovery.errors.len();
+            let message = if failed == 0 {
+                format!(
+                    "Recovered {recovered} interrupted recording file(s). They will be imported when a project opens."
+                )
+            } else {
+                format!(
+                    "Recovered {recovered} interrupted recording file(s); {failed} could not be recovered yet."
+                )
+            };
+            studio.notify(&message, failed > 0);
+            for error in recording_recovery.errors {
+                log::warn!("{error}");
+            }
+        }
         // The effects shelf starts on "All", not whatever a stale default
         // would leave it on.
         studio.library[1].category = "All".to_owned();
@@ -1698,7 +1712,10 @@ impl Studio {
                     .iter()
                     .filter(|clip| clip.track_id == lane.id)
                     .map(|clip| match clip.kind {
-                        model::ClipKind::Video | model::ClipKind::Image => LANE_LARGE,
+                        model::ClipKind::Video
+                        | model::ClipKind::Image
+                        | model::ClipKind::Shape
+                        | model::ClipKind::Spectrum => LANE_LARGE,
                         model::ClipKind::Audio => LANE_MEDIUM,
                         // A title is its name strip alone; a layer has no
                         // picture at all. Neither needs a body's height.
@@ -1962,6 +1979,22 @@ impl Studio {
         // without it the monitor would show every cutout as shot.
         let project_dir = std::path::PathBuf::from(session.path());
         let (width, height) = self.output_size();
+        let (shown_w, shown_h) =
+            crate::panes::monitor::MonitorPane::frame_size(self.quality_of(), (width, height));
+        let time = f64::from(self.preview_time());
+        let spectrum_samples = self.host.playback.mixed_samples_ending_at(time, 4096);
+        let spectra =
+            self.host
+                .spectra
+                .clips_live(self.project(), shown_w, shown_h, time, &spectrum_samples);
+        // The path stays stable while the pixels change. Replacing the held
+        // still also invalidates every scaled cut the monitor made from it.
+        for spectrum in &spectra {
+            self.host.monitor.hold_still(
+                std::path::Path::new(&spectrum.clip.path),
+                std::sync::Arc::clone(&spectrum.frame),
+            );
+        }
         // The flattening is the document's, not the frame's: kept between
         // frames of an unchanged document and handed over by pointer, so
         // playback and scrubbing neither flatten nor plan again. A gesture
@@ -1979,17 +2012,14 @@ impl Studio {
                 None,
                 Some(&project_dir),
             );
-            // Titles, painted to pictures and rejoined; see concat-host's titles.
+            // Generated visuals, painted to pictures and rejoined; see
+            // concat-host's titles and shapes.
             if self.echo.is_some() {
                 // A change in flight: the titles are painted in memory at
                 // the monitor's size and handed to it as pixels - no file
                 // per pointer step - and the blocks they report are scaled
                 // back up to the output's terms, which the stage measures
                 // in. Nothing is written until the change is committed.
-                let (shown_w, shown_h) = crate::panes::monitor::MonitorPane::frame_size(
-                    self.quality_of(),
-                    (width, height),
-                );
                 let scale = f64::from(shown_w) / f64::from(width);
                 let up = |px: u32| (f64::from(px) / scale).round() as u32;
                 let up_off = |px: i32| (f64::from(px) / scale).round() as i32;
@@ -2012,13 +2042,33 @@ impl Studio {
                     }
                     clips.push(title.clip);
                 }
+                for shape in self
+                    .host
+                    .shapes
+                    .clips_live(self.project(), shown_w, shown_h)
+                {
+                    if let Some(frame) = shape.frame {
+                        self.host
+                            .monitor
+                            .hold_still(std::path::Path::new(&shape.clip.path), frame);
+                    }
+                    clips.push(shape.clip);
+                }
             } else {
                 for title in self.host.titles.clips(self.project(), width, height) {
                     self.title_blocks
                         .insert(title.clip_id, (title.block, title.offset));
                     clips.push(title.clip);
                 }
+                clips.extend(
+                    self.host
+                        .shapes
+                        .clips(self.project(), width, height)
+                        .into_iter()
+                        .map(|shape| shape.clip),
+                );
             }
+            clips.extend(spectra.iter().map(|spectrum| spectrum.clip.clone()));
             let clips = std::sync::Arc::new(clips);
             if self.echo.is_none() {
                 self.flat = Some((self.revision, width, height, std::sync::Arc::clone(&clips)));
@@ -2751,6 +2801,42 @@ impl Studio {
         }
     }
 
+    /// Places one of the built-in vector primitives at the playhead and
+    /// selects it, ready for the ordinary Transform and Effects inspector.
+    pub fn add_shape_at_playhead(&mut self, kind: &str) {
+        if kind == "spectrum" {
+            let created = self.apply(Command::AddSpectrumClip {
+                track_id: None,
+                start: f64::from(self.playhead.max(0.0)),
+                duration: Some(f64::from(LAYER_DURATION)),
+                style: Some(model::SpectrumStyle::default()),
+            });
+            if let Some(id) = created {
+                self.selection = vec![id];
+            }
+            return;
+        }
+        let kind = match kind {
+            "rectangle" => model::ShapeKind::Rectangle,
+            "ellipse" => model::ShapeKind::Ellipse,
+            "triangle" => model::ShapeKind::Triangle,
+            "polygon" => model::ShapeKind::Polygon,
+            "star" => model::ShapeKind::Star,
+            _ => return,
+        };
+        let mut style = model::ShapeStyle::default();
+        style.geometry.kind = kind;
+        let created = self.apply(Command::AddShapeClip {
+            track_id: None,
+            start: f64::from(self.playhead.max(0.0)),
+            duration: Some(f64::from(LAYER_DURATION)),
+            style: Some(style),
+        });
+        if let Some(id) = created {
+            self.selection = vec![id];
+        }
+    }
+
     /// Places a title in the look a preset names - "default" for the plain
     /// title - and, when the preset brings a font, registers the font on
     /// the project in the same step, so the painter finds it the first
@@ -2835,7 +2921,7 @@ impl Studio {
         let Some(clip) = self.clip(&clip_id).cloned() else {
             return;
         };
-        if video && !(clip.kind.is_visual() || clip.kind == model::ClipKind::Text) {
+        if video && !clip.kind.renders_picture() {
             self.notify(
                 &t("Select a video, image or text clip on the timeline first"),
                 true,
@@ -2926,7 +3012,7 @@ impl Studio {
         let Some(clip) = self.clip(&clip_id) else {
             return;
         };
-        if !clip.kind.is_visual() {
+        if !clip.kind.is_source_picture() {
             self.notify(
                 &t("Select a video or image clip on the timeline first"),
                 true,
@@ -3151,7 +3237,7 @@ impl Studio {
         let Some(clip) = self.echo_clip_mut(&id) else {
             return;
         };
-        if !clip.kind.is_visual() {
+        if !clip.kind.is_source_picture() {
             return;
         }
         let entry = match clip
@@ -3186,7 +3272,7 @@ impl Studio {
     /// is outside it.
     fn adjust_point(&self) -> Option<(Clip, f64, Option<usize>)> {
         let (clip, at) = self.key_point()?;
-        if !clip.kind.is_visual() {
+        if !clip.kind.is_source_picture() {
             return None;
         }
         let entry = clip
@@ -3804,6 +3890,232 @@ impl Studio {
         }
     }
 
+    /// Changes one of a generated shape's authored properties on the echo.
+    /// `clip_commit` batches the inspector gesture into one undoable command.
+    pub fn clip_set_shape(&mut self, field: ClipShapeField, value: f32) {
+        let Some(id) = self.sole_selection() else {
+            return;
+        };
+        self.commit_target = Some(id.clone());
+        self.begin_echo();
+        let Some(clip) = self.echo_clip_mut(&id) else {
+            return;
+        };
+        if clip.kind != model::ClipKind::Shape {
+            return;
+        }
+        let shape = clip.shape.get_or_insert_with(model::ShapeStyle::default);
+        match field {
+            ClipShapeField::Kind => {
+                shape.geometry.kind = match value.round().clamp(0.0, 4.0) as i32 {
+                    1 => model::ShapeKind::Ellipse,
+                    2 => model::ShapeKind::Triangle,
+                    3 => model::ShapeKind::Polygon,
+                    4 => model::ShapeKind::Star,
+                    _ => model::ShapeKind::Rectangle,
+                };
+                clip.name = shape.geometry.kind.label().to_owned();
+            }
+            ClipShapeField::Width => shape.width = f64::from(value).clamp(0.01, 2.0),
+            ClipShapeField::Height => shape.height = f64::from(value).clamp(0.01, 2.0),
+            ClipShapeField::Sides => {
+                shape.geometry.sides = value.round().clamp(3.0, 64.0) as u32;
+            }
+            ClipShapeField::InnerRatio => {
+                shape.geometry.inner_ratio = f64::from(value).clamp(0.05, 0.95);
+            }
+            ClipShapeField::CornerRadius => {
+                shape.geometry.corner_radii = [f64::from(value).clamp(0.0, 0.5); 4];
+            }
+            ClipShapeField::CornerTopLeft => {
+                shape.geometry.corner_radii[0] = f64::from(value).clamp(0.0, 0.5);
+            }
+            ClipShapeField::CornerTopRight => {
+                shape.geometry.corner_radii[1] = f64::from(value).clamp(0.0, 0.5);
+            }
+            ClipShapeField::CornerBottomRight => {
+                shape.geometry.corner_radii[2] = f64::from(value).clamp(0.0, 0.5);
+            }
+            ClipShapeField::CornerBottomLeft => {
+                shape.geometry.corner_radii[3] = f64::from(value).clamp(0.0, 0.5);
+            }
+            ClipShapeField::ArcStart => {
+                shape.geometry.arc_start = f64::from(value).rem_euclid(360.0);
+            }
+            ClipShapeField::ArcSweep => {
+                shape.geometry.arc_sweep = f64::from(value).clamp(0.01, 360.0);
+            }
+            ClipShapeField::HoleRatio => {
+                shape.geometry.hole_ratio = f64::from(value).clamp(0.0, 0.95);
+            }
+            ClipShapeField::StrokeEnabled => {
+                if value != 0.0 {
+                    shape.stroke.get_or_insert_with(model::ShapeStroke::default);
+                } else {
+                    shape.stroke = None;
+                }
+            }
+            ClipShapeField::StrokeWidth => {
+                shape
+                    .stroke
+                    .get_or_insert_with(model::ShapeStroke::default)
+                    .width = f64::from(value).clamp(0.0, 0.25);
+            }
+            ClipShapeField::StrokeOpacity => {
+                shape
+                    .stroke
+                    .get_or_insert_with(model::ShapeStroke::default)
+                    .opacity = f64::from(value).clamp(0.0, 1.0);
+            }
+            ClipShapeField::StrokeAlign => {
+                shape
+                    .stroke
+                    .get_or_insert_with(model::ShapeStroke::default)
+                    .align = match value.round() as i32 {
+                    0 => model::ShapeStrokeAlign::Inner,
+                    2 => model::ShapeStrokeAlign::Outer,
+                    _ => model::ShapeStrokeAlign::Center,
+                };
+            }
+            ClipShapeField::ShadowEnabled => {
+                if value != 0.0 {
+                    shape.shadow.get_or_insert_with(model::ShapeShadow::default);
+                } else {
+                    shape.shadow = None;
+                }
+            }
+            ClipShapeField::ShadowOpacity => {
+                shape
+                    .shadow
+                    .get_or_insert_with(model::ShapeShadow::default)
+                    .opacity = f64::from(value).clamp(0.0, 1.0);
+            }
+            ClipShapeField::ShadowOffsetX => {
+                shape
+                    .shadow
+                    .get_or_insert_with(model::ShapeShadow::default)
+                    .offset_x = f64::from(value).clamp(-0.5, 0.5);
+            }
+            ClipShapeField::ShadowOffsetY => {
+                shape
+                    .shadow
+                    .get_or_insert_with(model::ShapeShadow::default)
+                    .offset_y = f64::from(value).clamp(-0.5, 0.5);
+            }
+            ClipShapeField::ShadowBlur => {
+                shape
+                    .shadow
+                    .get_or_insert_with(model::ShapeShadow::default)
+                    .blur = f64::from(value).clamp(0.0, 0.25);
+            }
+        }
+    }
+
+    /// Changes one of a generated shape's colours on the inspector echo.
+    pub fn clip_set_shape_colour(&mut self, field: ClipShapeColourField, value: slint::Color) {
+        let Some(id) = self.sole_selection() else {
+            return;
+        };
+        self.commit_target = Some(id.clone());
+        self.begin_echo();
+        let Some(clip) = self.echo_clip_mut(&id) else {
+            return;
+        };
+        if clip.kind != model::ClipKind::Shape {
+            return;
+        }
+        let shape = clip.shape.get_or_insert_with(model::ShapeStyle::default);
+        match field {
+            ClipShapeColourField::Fill => shape.fill = hex_of(value),
+            ClipShapeColourField::Stroke => {
+                shape
+                    .stroke
+                    .get_or_insert_with(model::ShapeStroke::default)
+                    .color = hex_of(value);
+            }
+            ClipShapeColourField::Shadow => {
+                shape
+                    .shadow
+                    .get_or_insert_with(model::ShapeShadow::default)
+                    .color = hex_of(value);
+            }
+        }
+    }
+
+    /// Changes one of an audio-reactive spectrum's authored properties.
+    pub fn clip_set_spectrum(&mut self, field: ClipSpectrumField, value: f32) {
+        let Some(id) = self.sole_selection() else {
+            return;
+        };
+        self.commit_target = Some(id.clone());
+        self.begin_echo();
+        let Some(clip) = self.echo_clip_mut(&id) else {
+            return;
+        };
+        if clip.kind != model::ClipKind::Spectrum {
+            return;
+        }
+        let spectrum = clip
+            .spectrum
+            .get_or_insert_with(model::SpectrumStyle::default);
+        match field {
+            ClipSpectrumField::Mode => {
+                spectrum.mode = match value.round() as i32 {
+                    1 => model::SpectrumMode::Mirror,
+                    2 => model::SpectrumMode::Radial,
+                    _ => model::SpectrumMode::Bars,
+                };
+            }
+            ClipSpectrumField::Bars => {
+                spectrum.bars = value.round().clamp(8.0, 256.0) as u32;
+            }
+            ClipSpectrumField::MinFrequency => {
+                spectrum.min_frequency = f64::from(value).clamp(10.0, 20_000.0);
+                spectrum.max_frequency = spectrum.max_frequency.max(spectrum.min_frequency + 1.0);
+            }
+            ClipSpectrumField::MaxFrequency => {
+                spectrum.max_frequency =
+                    f64::from(value).clamp(spectrum.min_frequency + 1.0, 24_000.0);
+            }
+            ClipSpectrumField::Smoothing => {
+                spectrum.smoothing = f64::from(value).clamp(0.0, 0.99);
+            }
+            ClipSpectrumField::Sensitivity => {
+                spectrum.sensitivity = f64::from(value).clamp(0.1, 10.0);
+            }
+            ClipSpectrumField::Gap => spectrum.gap = f64::from(value).clamp(0.0, 0.95),
+            ClipSpectrumField::Width => spectrum.width = f64::from(value).clamp(0.01, 2.0),
+            ClipSpectrumField::Height => spectrum.height = f64::from(value).clamp(0.01, 2.0),
+        }
+    }
+
+    /// Changes one of a spectrum's gradient or backdrop colours.
+    pub fn clip_set_spectrum_colour(
+        &mut self,
+        field: ClipSpectrumColourField,
+        value: slint::Color,
+    ) {
+        let Some(id) = self.sole_selection() else {
+            return;
+        };
+        self.commit_target = Some(id.clone());
+        self.begin_echo();
+        let Some(clip) = self.echo_clip_mut(&id) else {
+            return;
+        };
+        if clip.kind != model::ClipKind::Spectrum {
+            return;
+        }
+        let spectrum = clip
+            .spectrum
+            .get_or_insert_with(model::SpectrumStyle::default);
+        match field {
+            ClipSpectrumColourField::Low => spectrum.color_low = hex_with_alpha(value),
+            ClipSpectrumColourField::High => spectrum.color_high = hex_with_alpha(value),
+            ClipSpectrumColourField::Background => spectrum.background = hex_with_alpha(value),
+        }
+    }
+
     /// The inspector's gesture is over: what differs between the echo and
     /// the session becomes commands, as one batch.
     /// An inspector control changed something on the echo and wants it
@@ -3930,6 +4242,12 @@ impl Studio {
         if after.text != before.text {
             patch.text = Some(after.text.clone());
         }
+        if after.shape != before.shape {
+            patch.shape = after.shape.clone();
+        }
+        if after.spectrum != before.spectrum {
+            patch.spectrum = after.spectrum.clone();
+        }
         if after.video_effects != before.video_effects {
             patch.video_effects = Some(after.video_effects.clone());
         }
@@ -4007,6 +4325,9 @@ impl Studio {
                 (longest * glyph + 0.6 * em) * clip.scale / width,
                 (rows * em * text.line_height.max(0.5) + 0.5 * em) * clip.scale / height,
             )
+        } else if clip.kind == model::ClipKind::Shape {
+            let shape = clip.shape.clone().unwrap_or_default().tidy();
+            (shape.width * clip.scale, shape.height * clip.scale)
         } else {
             let media = self.project().media_by_id(&clip.media_id);
             let source = media
@@ -4098,7 +4419,7 @@ impl Studio {
             .iter()
             .map(|clip| clip.as_ref())
             .filter(|clip| {
-                (clip.kind.is_visual() || clip.kind == model::ClipKind::Text)
+                clip.kind.renders_picture()
                     && showing.contains(clip.track_id.as_str())
                     && clip.start <= playhead
                     && playhead < clip.start + clip.duration
@@ -5194,7 +5515,7 @@ impl Studio {
             .cutout
             .as_ref()
             .is_some_and(|cutout| cutout.mode == model::CutoutMode::Custom);
-        if !custom || !clip.kind.is_visual() || self.locked(&clip.track_id) {
+        if !custom || !clip.kind.is_source_picture() || self.locked(&clip.track_id) {
             return None;
         }
         self.stage_clips()
@@ -5662,6 +5983,10 @@ impl Studio {
                     log::info!("{swept} stale proxies swept from {}", project_dir.display());
                 }
                 self.session = Some(session);
+                // A CartCut import can carry project-local LUT packages. Load
+                // them beside this machine's permanent packages before any
+                // preview or export resolves the project's effect ids.
+                self.reload_packages(false);
                 crate::host::next_project_epoch();
                 self.art_failed.clear();
                 self.art_stamp = None;
@@ -5690,6 +6015,7 @@ impl Studio {
                 self.request_preview();
                 self.ensure_cutouts();
                 self.ensure_regions();
+                self.import_recovered_recordings();
 
                 // Log missing media to file for debugging
                 if let Some(session) = &self.session {
@@ -5718,6 +6044,21 @@ impl Studio {
                 Err(error)
             }
         }
+    }
+
+    fn import_recovered_recordings(&mut self) {
+        if self.pending_recordings.is_empty() {
+            return;
+        }
+        let paths = std::mem::take(&mut self.pending_recordings);
+        let count = paths.len();
+        self.handle(crate::panes::Msg::Media(
+            crate::panes::media_bin::MediaMsg::Import(paths),
+        ));
+        self.notify(
+            &format!("Importing {count} recovered recording file(s) into the media bin."),
+            false,
+        );
     }
 
     /// Clears all cached artwork and waveforms from the current project.
@@ -5761,6 +6102,8 @@ impl Studio {
             self.host.open_projects.release(session.path());
         }
         self.session = None;
+        // Drop packages that belonged only to the project just closed.
+        self.reload_packages(false);
         // Whatever a worker still brings back for this project is dropped
         // at delivery; the sheets that were waiting on one stop waiting.
         crate::host::next_project_epoch();
@@ -5884,6 +6227,24 @@ impl Studio {
         dirs.config.join("effects")
     }
 
+    fn package_roots(&self) -> Vec<std::path::PathBuf> {
+        let mut roots = vec![Self::looks_dir(&self.host.dirs)];
+        if let Some(session) = self.session.as_ref() {
+            roots.push(std::path::Path::new(session.path()).join("effects"));
+        }
+        roots
+    }
+
+    fn packages_stamp(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for root in self.package_roots() {
+            root.hash(&mut hasher);
+            concat_effects::package_stamp(&root).hash(&mut hasher);
+        }
+        hasher.finish()
+    }
+
     /// Rebuilds the catalogue from the built-ins and the packages in
     /// `looks_dir`, and says in the window what would not load: the first
     /// reason and how many more, with every reason in the log, so an
@@ -5900,8 +6261,10 @@ impl Studio {
         /// How long that trial may take before the package is refused.
         const TRIAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
         let dir = Self::looks_dir(&self.host.dirs);
+        let roots = self.package_roots();
+        let root_refs: Vec<&std::path::Path> = roots.iter().map(|root| root.as_path()).collect();
         let monitor = &self.host.monitor;
-        let errors = Catalogue::install_with(&dir, &mut |package| {
+        let errors = Catalogue::install_roots_with(&root_refs, &mut |package| {
             let Some(pass) = package.trial_pass() else {
                 return Ok(());
             };
@@ -5940,7 +6303,7 @@ impl Studio {
         self.look_art.borrow_mut().clear();
         // The folder as the watch will next see it, cards included, so a
         // reload does not read as a change and set off another.
-        self.packages_seen = concat_effects::package_stamp(&dir);
+        self.packages_seen = self.packages_stamp();
         self.packages_pending = None;
         if let Some(first) = errors.first() {
             let message = if errors.len() == 1 {
@@ -5991,7 +6354,7 @@ impl Studio {
 
     /// One tick of the watch: whether the catalogue was rebuilt.
     fn poll_packages(&mut self) -> bool {
-        let now = concat_effects::package_stamp(&Self::looks_dir(&self.host.dirs));
+        let now = self.packages_stamp();
         if now == self.packages_seen {
             self.packages_pending = None;
             return false;
@@ -6234,7 +6597,7 @@ impl Studio {
             .clips
             .iter()
             .filter(|clip| {
-                (clip.kind.is_visual() || clip.kind == model::ClipKind::Text)
+                clip.kind.renders_picture()
                     && clip.start <= playhead
                     && playhead < clip.start + clip.duration
             })
@@ -6387,7 +6750,7 @@ impl Studio {
         sync(
             &models.adjust_params,
             match self.sole_selection().and_then(|id| self.clip(&id)) {
-                Some(clip) if clip.kind.is_visual() => {
+                Some(clip) if clip.kind.is_source_picture() => {
                     adjust_rows(&clip.video_effects, self.key_point().map(|(_, at)| at))
                 }
                 _ => Vec::new(),
@@ -7184,6 +7547,35 @@ impl Studio {
         let fill = colour_of(&text.color);
         let stroke = colour_of(&text.stroke_color);
         let plate = colour_of(&text.background);
+        let shape = clip.shape.clone().unwrap_or_default();
+        let shape_fill = colour_of(&shape.fill);
+        let stroke_enabled = shape.stroke.is_some();
+        let shape_stroke_style = shape.stroke.clone().unwrap_or_default();
+        let stroke_color = colour_of(&shape_stroke_style.color);
+        let stroke_align = match shape_stroke_style.align {
+            model::ShapeStrokeAlign::Inner => 0,
+            model::ShapeStrokeAlign::Center => 1,
+            model::ShapeStrokeAlign::Outer => 2,
+        };
+        let shadow_enabled = shape.shadow.is_some();
+        let shape_shadow_style = shape.shadow.clone().unwrap_or_default();
+        let shadow_color = colour_of(&shape_shadow_style.color);
+        let shape_kind = match shape.geometry.kind {
+            model::ShapeKind::Rectangle => 0,
+            model::ShapeKind::Ellipse => 1,
+            model::ShapeKind::Triangle => 2,
+            model::ShapeKind::Polygon => 3,
+            model::ShapeKind::Star => 4,
+        };
+        let spectrum = clip.spectrum.clone().unwrap_or_default();
+        let spectrum_mode = match spectrum.mode {
+            model::SpectrumMode::Bars => 0,
+            model::SpectrumMode::Mirror => 1,
+            model::SpectrumMode::Radial => 2,
+        };
+        let spectrum_low = colour_of(&spectrum.color_low);
+        let spectrum_high = colour_of(&spectrum.color_high);
+        let spectrum_background = colour_of(&spectrum.background);
         let analysis = clip.cutout.as_ref().and_then(|cutout| {
             self.cutout_jobs
                 .get(&Self::analysis_key(&clip.media_id, cutout.subject))
@@ -7222,6 +7614,49 @@ impl Studio {
             stretch_x: clip.stretch_x as f32,
             stretch_y: clip.stretch_y as f32,
             opacity: shown(clip, model::KeyProperty::Opacity, at) as f32,
+            shape_kind,
+            shape_fill,
+            shape_fill_hex: hex_of(shape_fill).into(),
+            shape_width: shape.width as f32,
+            shape_height: shape.height as f32,
+            shape_sides: shape.geometry.sides as i32,
+            shape_inner_ratio: shape.geometry.inner_ratio as f32,
+            shape_corner_radius: shape.geometry.corner_radii[0] as f32,
+            shape_corner_top_left: shape.geometry.corner_radii[0] as f32,
+            shape_corner_top_right: shape.geometry.corner_radii[1] as f32,
+            shape_corner_bottom_right: shape.geometry.corner_radii[2] as f32,
+            shape_corner_bottom_left: shape.geometry.corner_radii[3] as f32,
+            shape_arc_start: shape.geometry.arc_start as f32,
+            shape_arc_sweep: shape.geometry.arc_sweep as f32,
+            shape_hole_ratio: shape.geometry.hole_ratio as f32,
+            shape_stroke_enabled: stroke_enabled,
+            shape_stroke: stroke_color,
+            shape_stroke_hex: hex_of(stroke_color).into(),
+            shape_stroke_width: shape_stroke_style.width as f32,
+            shape_stroke_opacity: shape_stroke_style.opacity as f32,
+            shape_stroke_align: stroke_align,
+            shape_shadow_enabled: shadow_enabled,
+            shape_shadow: shadow_color,
+            shape_shadow_hex: hex_of(shadow_color).into(),
+            shape_shadow_opacity: shape_shadow_style.opacity as f32,
+            shape_shadow_offset_x: shape_shadow_style.offset_x as f32,
+            shape_shadow_offset_y: shape_shadow_style.offset_y as f32,
+            shape_shadow_blur: shape_shadow_style.blur as f32,
+            spectrum_mode,
+            spectrum_bars: spectrum.bars as i32,
+            spectrum_min_frequency: spectrum.min_frequency as f32,
+            spectrum_max_frequency: spectrum.max_frequency as f32,
+            spectrum_smoothing: spectrum.smoothing as f32,
+            spectrum_sensitivity: spectrum.sensitivity as f32,
+            spectrum_gap: spectrum.gap as f32,
+            spectrum_width: spectrum.width as f32,
+            spectrum_height: spectrum.height as f32,
+            spectrum_low,
+            spectrum_low_hex: hex_with_alpha(spectrum_low).into(),
+            spectrum_high,
+            spectrum_high_hex: hex_with_alpha(spectrum_high).into(),
+            spectrum_background,
+            spectrum_background_hex: hex_with_alpha(spectrum_background).into(),
             volume: shown(clip, model::KeyProperty::Volume, at) as f32,
             audio_track: self
                 .project()
@@ -7356,7 +7791,7 @@ impl Studio {
             let Some(cutout) = clip.cutout.as_ref() else {
                 continue;
             };
-            if cutout.mode != model::CutoutMode::Custom || !clip.kind.is_visual() {
+            if cutout.mode != model::CutoutMode::Custom || !clip.kind.is_source_picture() {
                 continue;
             }
             let Some(media) = self.project().media_by_id(&clip.media_id) else {
@@ -7507,6 +7942,31 @@ impl Studio {
             message: self.toast.message.as_str().into(),
             failed: self.toast.failed,
         });
+        let recording = self.host.recorder.kind();
+        app.set_recording_active(recording.is_some());
+        app.set_recording_paused(self.host.recorder.is_paused());
+        app.set_recording_kind(
+            match recording {
+                Some(concat_host::recording::RecordingKind::Screen) => t("Screen recording"),
+                Some(concat_host::recording::RecordingKind::Microphone) => {
+                    t("Microphone recording")
+                }
+                Some(concat_host::recording::RecordingKind::ScreenWithMicrophone) => {
+                    t("Screen + microphone recording")
+                }
+                Some(concat_host::recording::RecordingKind::SystemAudio) => {
+                    t("System audio recording")
+                }
+                Some(concat_host::recording::RecordingKind::ScreenWithSystemAudio) => {
+                    t("Screen + system audio recording")
+                }
+                Some(concat_host::recording::RecordingKind::ScreenWithMicrophoneAndSystemAudio) => {
+                    t("Screen + microphone + system audio recording")
+                }
+                None => String::new(),
+            }
+            .into(),
+        );
         app.set_start(self.start.data());
         sync(
             &models.recents,
@@ -7623,6 +8083,14 @@ impl Studio {
         app.set_settings(self.settings.data(self));
         sync(&models.transcribers, self.settings.transcriber_rows());
         sync(&models.voices, self.settings.voice_rows());
+        sync(
+            &models.microphone_devices,
+            self.settings.microphone_device_rows(),
+        );
+        sync(
+            &models.system_audio_devices,
+            self.settings.system_audio_device_rows(),
+        );
         app.set_relink(self.relink.data());
 
         // The speech sheets, and the lists they choose from.
@@ -7963,6 +8431,131 @@ impl Studio {
         rows.iter().map(|row| metrics(row.kind)).sum::<f32>() + 12.0
     }
 
+    /// Starts one native capture. Its finished file is imported by
+    /// [`stop_recording`](Self::stop_recording), through the bin's normal
+    /// probe path rather than a recorder-specific media shortcut.
+    pub fn start_recording(&mut self, kind: concat_host::recording::RecordingKind) {
+        self.pause();
+        let microphone_device = self.prefs.recording_microphone_device.clone();
+        let system_audio_device = self.prefs.recording_system_audio_device.clone();
+        let result = match kind {
+            concat_host::recording::RecordingKind::Screen => {
+                let fps = f64::from(self.frame_rate());
+                self.host.recorder.start_screen(&self.host.dirs, fps)
+            }
+            concat_host::recording::RecordingKind::Microphone => self
+                .host
+                .recorder
+                .start_microphone(&self.host.dirs, microphone_device.as_deref()),
+            concat_host::recording::RecordingKind::ScreenWithMicrophone => {
+                let fps = f64::from(self.frame_rate());
+                self.host.recorder.start_screen_with_microphone(
+                    &self.host.dirs,
+                    fps,
+                    microphone_device.as_deref(),
+                )
+            }
+            concat_host::recording::RecordingKind::SystemAudio => self
+                .host
+                .recorder
+                .start_system_audio(&self.host.dirs, system_audio_device.as_deref()),
+            concat_host::recording::RecordingKind::ScreenWithSystemAudio => {
+                let fps = f64::from(self.frame_rate());
+                self.host.recorder.start_screen_with_system_audio(
+                    &self.host.dirs,
+                    fps,
+                    system_audio_device.as_deref(),
+                )
+            }
+            concat_host::recording::RecordingKind::ScreenWithMicrophoneAndSystemAudio => {
+                let fps = f64::from(self.frame_rate());
+                self.host
+                    .recorder
+                    .start_screen_with_microphone_and_system_audio(
+                        &self.host.dirs,
+                        fps,
+                        microphone_device.as_deref(),
+                        system_audio_device.as_deref(),
+                    )
+            }
+        };
+        match result {
+            Ok(_) => {
+                let message = match kind {
+                    concat_host::recording::RecordingKind::Screen => {
+                        t("Screen recording started. Choose Stop recording when finished.")
+                    }
+                    concat_host::recording::RecordingKind::Microphone => {
+                        t("Microphone recording started. Choose Stop recording when finished.")
+                    }
+                    concat_host::recording::RecordingKind::ScreenWithMicrophone => t(
+                        "Screen and microphone recording started. Choose Stop recording when finished.",
+                    ),
+                    concat_host::recording::RecordingKind::SystemAudio => {
+                        t("System audio recording started. Choose Stop recording when finished.")
+                    }
+                    concat_host::recording::RecordingKind::ScreenWithSystemAudio => t(
+                        "Screen and system audio recording started. Choose Stop recording when finished.",
+                    ),
+                    concat_host::recording::RecordingKind::ScreenWithMicrophoneAndSystemAudio => t(
+                        "Screen, microphone and system audio recording started. Choose Stop recording when finished.",
+                    ),
+                };
+                self.notify(&message, false);
+            }
+            Err(error) => self.notify(&error, true),
+        }
+    }
+
+    /// Finishes the active native capture and imports its finished or
+    /// emergency-recovered files into the bin.
+    pub fn stop_recording(&mut self) {
+        match self.host.recorder.stop() {
+            Ok(result) => {
+                let count = result.files.len();
+                if result.recovered {
+                    if let Some(warning) = result.warning {
+                        log::warn!(
+                            "recording finalisation failed; recovered partial media: {warning}"
+                        );
+                    }
+                    self.notify(
+                        &format!(
+                            "Recording finalisation failed, but {count} usable file(s) were recovered and will be imported."
+                        ),
+                        true,
+                    );
+                } else {
+                    self.notify(
+                        &t("Recording finished; importing it into the media bin."),
+                        false,
+                    );
+                }
+                self.handle(crate::panes::Msg::Media(
+                    crate::panes::media_bin::MediaMsg::Import(result.files),
+                ));
+            }
+            Err(error) => self.notify(&error, true),
+        }
+    }
+
+    /// Pauses or resumes the active native capture. Paused time is omitted
+    /// from the resulting media rather than becoming silence or a frozen
+    /// picture.
+    pub fn toggle_recording_pause(&mut self) {
+        let was_paused = self.host.recorder.is_paused();
+        let result = if was_paused {
+            self.host.recorder.resume()
+        } else {
+            self.host.recorder.pause()
+        };
+        match result {
+            Ok(()) if was_paused => self.notify(&t("Recording resumed."), false),
+            Ok(()) => self.notify(&t("Recording paused."), false),
+            Err(error) => self.notify(&error, true),
+        }
+    }
+
     fn menu_bar(&self) -> Vec<MenuItemData> {
         let row =
             |id: &str, label: String, glyph: Glyph, shortcut: &str, enabled: bool| MenuItemData {
@@ -8003,49 +8596,148 @@ impl Studio {
         let has_selection_media = !self.media.selected.is_empty();
 
         match self.open_menu {
-            0 => vec![
-                row(
-                    "add-selected",
-                    t("Add selected to timeline"),
-                    Glyph::Plus,
-                    "",
-                    has_selection_media,
-                ),
-                row("open", t("Open project…"), Glyph::Import, "⌘O", true),
-                row("import", t("Import media…"), Glyph::Import, "⌘I", true),
-                row("save", t("Save"), Glyph::Import, "⌘S", true),
-                row(
-                    "export",
-                    t("Export…"),
-                    Glyph::Export,
-                    "",
-                    !self.timeline().clips.is_empty(),
-                ),
-                row("template", t("Save as template…"), Glyph::Slot, "", true),
-                row("speech", t("Text to speech…"), Glyph::Volume, "", true),
-                row(
-                    "clear-cache",
-                    t("Clear project cache"),
-                    Glyph::None,
-                    "",
-                    true,
-                ),
-                rule(),
-                row("settings", t("Settings…"), Glyph::Settings, "⌘,", true),
-                rule(),
-                row("close-project", t("Close project"), Glyph::Import, "", true),
-                MenuItemData {
-                    id: "close-window".into(),
-                    label: t("Close window").into(),
-                    kind: MenuRow::Action,
-                    glyph: Glyph::Close,
-                    shortcut: "⌘W".into(),
-                    enabled: true,
-                    danger: true,
-                    checkable: false,
-                    checked: false,
-                },
-            ],
+            0 => {
+                let recording = self.host.recorder.kind();
+                let recording_paused = self.host.recorder.is_paused();
+                vec![
+                    row(
+                        "add-selected",
+                        t("Add selected to timeline"),
+                        Glyph::Plus,
+                        "",
+                        has_selection_media,
+                    ),
+                    row("open", t("Open project…"), Glyph::Import, "⌘O", true),
+                    row(
+                        "import-cartcut",
+                        t("Import CartCut project…"),
+                        Glyph::Import,
+                        "",
+                        true,
+                    ),
+                    row("import", t("Import media…"), Glyph::Import, "⌘I", true),
+                    rule(),
+                    row(
+                        "record-screen",
+                        t("Start screen recording"),
+                        Glyph::None,
+                        "",
+                        recording.is_none(),
+                    ),
+                    row(
+                        "record-microphone",
+                        t("Start microphone recording"),
+                        Glyph::Volume,
+                        "",
+                        recording.is_none(),
+                    ),
+                    row(
+                        "record-screen-microphone",
+                        t("Start screen + microphone recording"),
+                        Glyph::Volume,
+                        "",
+                        recording.is_none(),
+                    ),
+                    row(
+                        "record-system-audio",
+                        t("Start system audio recording"),
+                        Glyph::Volume,
+                        "",
+                        recording.is_none(),
+                    ),
+                    row(
+                        "record-screen-system-audio",
+                        t("Start screen + system audio recording"),
+                        Glyph::Volume,
+                        "",
+                        recording.is_none(),
+                    ),
+                    row(
+                        "record-screen-microphone-system-audio",
+                        t("Start screen + microphone + system audio"),
+                        Glyph::Volume,
+                        "",
+                        recording.is_none(),
+                    ),
+                    row(
+                        "record-pause",
+                        if recording_paused {
+                            t("Resume recording")
+                        } else {
+                            t("Pause recording")
+                        },
+                        Glyph::None,
+                        "",
+                        recording.is_some(),
+                    ),
+                    row(
+                        "record-stop",
+                        match recording {
+                            Some(concat_host::recording::RecordingKind::Screen) => {
+                                t("Stop screen recording")
+                            }
+                            Some(concat_host::recording::RecordingKind::Microphone) => {
+                                t("Stop microphone recording")
+                            }
+                            Some(concat_host::recording::RecordingKind::ScreenWithMicrophone) => {
+                                t("Stop screen + microphone recording")
+                            }
+                            Some(concat_host::recording::RecordingKind::SystemAudio) => {
+                                t("Stop system audio recording")
+                            }
+                            Some(
+                                concat_host::recording::RecordingKind::ScreenWithSystemAudio,
+                            ) => t("Stop screen + system audio recording"),
+                            Some(
+                                concat_host::recording::RecordingKind::ScreenWithMicrophoneAndSystemAudio,
+                            ) => t("Stop screen + microphone + system audio"),
+                            None => t("Stop recording"),
+                        },
+                        Glyph::None,
+                        "",
+                        recording.is_some(),
+                    ),
+                    rule(),
+                    row("save", t("Save"), Glyph::Import, "⌘S", true),
+                    row(
+                        "export",
+                        t("Export…"),
+                        Glyph::Export,
+                        "",
+                        !self.timeline().clips.is_empty(),
+                    ),
+                    row("template", t("Save as template…"), Glyph::Slot, "", true),
+                    row("speech", t("Text to speech…"), Glyph::Volume, "", true),
+                    row(
+                        "clear-cache",
+                        t("Clear project cache"),
+                        Glyph::None,
+                        "",
+                        true,
+                    ),
+                    rule(),
+                    row("settings", t("Settings…"), Glyph::Settings, "⌘,", true),
+                    rule(),
+                    row(
+                        "close-project",
+                        t("Close project"),
+                        Glyph::Import,
+                        "",
+                        recording.is_none(),
+                    ),
+                    MenuItemData {
+                        id: "close-window".into(),
+                        label: t("Close window").into(),
+                        kind: MenuRow::Action,
+                        glyph: Glyph::Close,
+                        shortcut: "⌘W".into(),
+                        enabled: true,
+                        danger: true,
+                        checkable: false,
+                        checked: false,
+                    },
+                ]
+            }
             1 => vec![
                 row("undo", t("Undo"), Glyph::Undo, "⌘Z", can_undo),
                 row("redo", t("Redo"), Glyph::Redo, "⇧⌘Z", can_redo),

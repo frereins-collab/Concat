@@ -120,6 +120,11 @@ pub(crate) struct BuiltTimeline {
     pub(crate) transitions: Vec<TransitionSpan>,
     /// The clips whose background a mask takes away.
     pub(crate) cutouts: HashMap<ClipId, CutoutJob>,
+    /// Generated spectrum style per engine clip.
+    pub(crate) spectra: HashMap<ClipId, SpectrumStyle>,
+    /// Static clip-local geometric masks, rasterised once and sampled in UV
+    /// space by the compositor for both preview and export.
+    pub(crate) masks: HashMap<ClipId, Arc<Frame>>,
 }
 
 /// A packaged transition over a cut. The incoming clip has been overlapped
@@ -222,6 +227,8 @@ pub(crate) fn build_timeline(
     let mut chains: HashMap<ClipId, Vec<AppliedFilter>> = HashMap::new();
     let mut reveal_maps: HashMap<ClipId, Arc<RevealMap>> = HashMap::new();
     let mut cutouts: HashMap<ClipId, CutoutJob> = HashMap::new();
+    let mut spectra: HashMap<ClipId, SpectrumStyle> = HashMap::new();
+    let mut masks: HashMap<ClipId, Arc<Frame>> = HashMap::new();
     let mut highlight: Option<ClipId> = None;
 
     let lanes = visible.iter().map(|clip| clip.track).max().unwrap_or(0) + 1;
@@ -267,7 +274,7 @@ pub(crate) fn build_timeline(
         engine_clip.source_start = quantise(clip.source_start, rate);
         // The same clamp the audio path applies, so a 2x clip means the same
         // thing to picture and sound. A still has no meaningful rate.
-        if clip.kind != ClipKind::Image {
+        if !matches!(clip.kind, ClipKind::Image | ClipKind::Spectrum) {
             engine_clip.speed =
                 Rational::approximate(audio::clamp_speed(clip.speed)).unwrap_or(Rational::ONE);
             engine_clip.retime = SpeedCurve::new(&clip.speed_curve);
@@ -291,6 +298,12 @@ pub(crate) fn build_timeline(
             tracks_of.insert(id, clip.track);
             if clip.kind == ClipKind::Image {
                 stills.insert(id);
+            }
+            if let Some(style) = &clip.spectrum {
+                spectra.insert(id, style.clone().tidy());
+            }
+            if let Some(mask) = clip.mask.as_ref().and_then(crate::geometric_mask::render) {
+                masks.insert(id, mask);
             }
             let planned = planned_geometry(clip, gpu);
             if let Some(size) = fitted_size(request, clip, planned.is_some()) {
@@ -347,6 +360,8 @@ pub(crate) fn build_timeline(
         chains,
         reveal_maps,
         cutouts,
+        spectra,
+        masks,
         highlight,
     }
 }

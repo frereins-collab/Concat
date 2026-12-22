@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{
     AppliedFilter, AudioTrack, Clip, ClipKind, ColorRange, Crop, CustomFont, Cutout, CutoutMode,
-    KeyEase, KeyProperty, MediaItem, MediaKind, MediaOrigin, Project, SpeedPoint, Stroke,
-    TextStyle, Timeline, Track, Transition, VideoSettings,
+    KeyEase, KeyProperty, MediaItem, MediaKind, MediaOrigin, Project, ShapeStyle, SpectrumStyle,
+    SpeedPoint, Stroke, TextStyle, Timeline, Track, Transition, VideoSettings,
 };
 
 mod audio;
@@ -32,6 +32,10 @@ const UNKNOWN_DURATION: f64 = 5.0;
 const DEFAULT_IMAGE_DURATION: f64 = 5.0;
 /// How long a title lasts when first placed.
 const DEFAULT_TEXT_DURATION: f64 = 4.0;
+/// How long a generated shape lasts when first placed.
+const DEFAULT_SHAPE_DURATION: f64 = 5.0;
+/// How long an audio-reactive spectrum lasts when first placed.
+const DEFAULT_SPECTRUM_DURATION: f64 = 5.0;
 /// How long a layer covers when first placed. Editorial default, not a fact.
 const DEFAULT_LAYER_DURATION: f64 = 5.0;
 /// Default hold for a freeze frame when the caller omits duration.
@@ -141,6 +145,12 @@ pub struct ClipPatch {
         skip_serializing_if = "Option::is_none"
     )]
     pub text: Option<Option<TextStyle>>,
+    /// Replacement shape recipe and style. Only a shape clip accepts it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<ShapeStyle>,
+    /// Replacement spectrum analysis and style. Only a spectrum clip accepts it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spectrum: Option<SpectrumStyle>,
     /// Which of the media's audio streams the clip plays, by stream index:
     /// absent leaves it alone, null goes back to the file's first, a value
     /// names one. See `Clip::audio_stream`.
@@ -316,6 +326,34 @@ pub enum Command {
         /// SetClipTransform. Lower thirds are made of this.
         #[serde(default)]
         offset_y: Option<f64>,
+    },
+    /// Places a generated vector shape, minting a "c" id. The shape has no
+    /// media item; its resolution-independent recipe lives on the clip.
+    AddShapeClip {
+        /// The lane to place it on. None picks the first free track.
+        track_id: Option<String>,
+        /// Timeline position in seconds, floored at zero.
+        start: f64,
+        /// Seconds on the timeline; five seconds when absent.
+        #[serde(default)]
+        duration: Option<f64>,
+        /// Outline, fill and authored size; the default is a purple rectangle.
+        #[serde(default)]
+        style: Option<ShapeStyle>,
+    },
+    /// Places an audio-reactive spectrum, minting a "c" id. The spectrum
+    /// listens to the audible timeline mix and has no media item of its own.
+    AddSpectrumClip {
+        /// The lane to place it on. None picks the first free track.
+        track_id: Option<String>,
+        /// Timeline position in seconds, floored at zero.
+        start: f64,
+        /// Seconds on the timeline; five seconds when absent.
+        #[serde(default)]
+        duration: Option<f64>,
+        /// Analysis controls and generated look.
+        #[serde(default)]
+        style: Option<SpectrumStyle>,
     },
     /// Places a layer: a look or an effect over a span of the timeline that
     /// treats everything beneath it. No media; the chain starts as the one
@@ -852,6 +890,39 @@ impl Command {
                         .any(|key| bad([key.at, key.value]) || bad(key.ease.0))
             })
         }
+        fn bad_shape(style: &ShapeStyle) -> bool {
+            bad([
+                style.width,
+                style.height,
+                style.geometry.inner_ratio,
+                style.geometry.arc_start,
+                style.geometry.arc_sweep,
+                style.geometry.hole_ratio,
+            ]) || bad(style.geometry.corner_radii)
+                || style
+                    .stroke
+                    .as_ref()
+                    .is_some_and(|stroke| bad([stroke.width, stroke.opacity]))
+                || style.shadow.as_ref().is_some_and(|shadow| {
+                    bad([
+                        shadow.opacity,
+                        shadow.offset_x,
+                        shadow.offset_y,
+                        shadow.blur,
+                    ])
+                })
+        }
+        fn bad_spectrum(style: &SpectrumStyle) -> bool {
+            bad([
+                style.min_frequency,
+                style.max_frequency,
+                style.smoothing,
+                style.sensitivity,
+                style.gap,
+                style.width,
+                style.height,
+            ])
+        }
         match self {
             Command::Batch { commands } => commands.iter().any(Command::has_non_finite),
             Command::AddMedia { item } | Command::FillSlot { item, .. } => {
@@ -883,6 +954,18 @@ impl Command {
                         ])
                     })
             }
+            Command::AddShapeClip {
+                start,
+                duration,
+                style,
+                ..
+            } => bad([*start]) || bad(*duration) || style.iter().any(bad_shape),
+            Command::AddSpectrumClip {
+                start,
+                duration,
+                style,
+                ..
+            } => bad([*start]) || bad(*duration) || style.iter().any(bad_spectrum),
             Command::AddLayerClip {
                 start, duration, ..
             } => bad([*start]) || bad(*duration),
@@ -937,6 +1020,8 @@ impl Command {
                             style.max_height,
                         ])
                     })
+                    || patch.shape.iter().any(bad_shape)
+                    || patch.spectrum.iter().any(bad_spectrum)
             }
             Command::SetClipSpeed { speed, .. } => bad([*speed]),
             Command::SetClipTransform {
@@ -1014,6 +1099,8 @@ pub fn apply(
         command @ (Command::AddClip { .. }
         | Command::AddClipAtFirstFree { .. }
         | Command::AddTextClip { .. }
+        | Command::AddShapeClip { .. }
+        | Command::AddSpectrumClip { .. }
         | Command::AddLayerClip { .. }
         | Command::MoveClips { .. }
         | Command::TrimClip { .. }

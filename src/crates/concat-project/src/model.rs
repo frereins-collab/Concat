@@ -57,6 +57,12 @@ pub enum ClipKind {
     Image,
     /// A title. No media behind it; the content lives in [`Clip::text`].
     Text,
+    /// A generated vector shape. No media behind it; the recipe and look
+    /// live in [`Clip::shape`].
+    Shape,
+    /// An audio-reactive spectrum. It has no media of its own: the bars are
+    /// generated from the audible timeline mix and styled by [`Clip::spectrum`].
+    Spectrum,
     /// A treatment over everything beneath it for as long as it runs - a
     /// look or an effect placed as a layer. No media behind it; the chain
     /// lives in [`Clip::video_effects`], its strength in [`Clip::opacity`]
@@ -65,9 +71,436 @@ pub enum ClipKind {
 }
 
 impl ClipKind {
-    /// True for the kinds that put pixels on screen.
-    pub fn is_visual(self) -> bool {
+    /// True when the clip reads its picture from an imported media file.
+    ///
+    /// This is deliberately narrower than [`Self::renders_picture`]: text
+    /// and generated visuals put pixels on screen without having source
+    /// frames to decode, crop, relink or analyse for a cutout.
+    pub fn is_source_picture(self) -> bool {
         matches!(self, ClipKind::Video | ClipKind::Image)
+    }
+
+    /// True when this kind contributes a picture to the composite.
+    ///
+    /// Keep decisions about the stage and picture presence on this predicate,
+    /// not [`Self::is_source_picture`]. A generated kind can then join the
+    /// compositor without being mistaken for media on disk.
+    pub fn renders_picture(self) -> bool {
+        matches!(
+            self,
+            ClipKind::Video
+                | ClipKind::Image
+                | ClipKind::Text
+                | ClipKind::Shape
+                | ClipKind::Spectrum
+        )
+    }
+
+    /// True when the clip owns an imported media item.
+    ///
+    /// Layers and text are document-authored. Generated visual kinds belong
+    /// beside them here even though they render a picture.
+    pub fn has_media(self) -> bool {
+        matches!(self, ClipKind::Video | ClipKind::Audio | ClipKind::Image)
+    }
+}
+
+/// The primitive whose outline a generated shape follows.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShapeKind {
+    /// A four-sided box. Rounded corners are a later style concern.
+    #[default]
+    Rectangle,
+    /// An ellipse fitted to the shape's width and height.
+    Ellipse,
+    /// A three-sided polygon pointing up.
+    Triangle,
+    /// A regular polygon with [`ShapeGeometry::sides`] vertices.
+    Polygon,
+    /// A regular star with twice [`ShapeGeometry::sides`] alternating points.
+    Star,
+}
+
+impl ShapeKind {
+    /// The display name a newly placed clip snapshots.
+    pub fn label(self) -> &'static str {
+        match self {
+            ShapeKind::Rectangle => "Rectangle",
+            ShapeKind::Ellipse => "Ellipse",
+            ShapeKind::Triangle => "Triangle",
+            ShapeKind::Polygon => "Polygon",
+            ShapeKind::Star => "Star",
+        }
+    }
+}
+
+/// The resolution-independent recipe for one shape outline.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ShapeGeometry {
+    /// Which primitive to draw.
+    pub kind: ShapeKind,
+    /// Vertices for a polygon, or outer points for a star. Ignored by the
+    /// other primitives and clamped to a useful range by [`Self::tidy`].
+    pub sides: u32,
+    /// A star's inner radius divided by its outer radius, in 0.05..=0.95.
+    /// Ignored by every other primitive.
+    pub inner_ratio: f64,
+    /// Corner rounding, clockwise from the top left, as fractions of the
+    /// shorter authored edge. Ellipses ignore it; radial shapes use the first
+    /// value for every corner.
+    pub corner_radii: [f64; 4],
+    /// Ellipse arc start in degrees clockwise from twelve o'clock.
+    pub arc_start: f64,
+    /// Ellipse arc sweep in degrees. 360 is a complete ellipse.
+    pub arc_sweep: f64,
+    /// Ellipse hole radius divided by the outer radius. Zero is a solid disc.
+    pub hole_ratio: f64,
+}
+
+impl ShapeGeometry {
+    /// Pulls authored values into the range the rasterizer accepts.
+    pub fn tidy(mut self) -> Self {
+        self.sides = self.sides.clamp(3, 64);
+        self.inner_ratio = if self.inner_ratio.is_finite() {
+            self.inner_ratio.clamp(0.05, 0.95)
+        } else {
+            Self::default().inner_ratio
+        };
+        for radius in &mut self.corner_radii {
+            *radius = if radius.is_finite() {
+                radius.clamp(0.0, 0.5)
+            } else {
+                0.0
+            };
+        }
+        self.arc_start = if self.arc_start.is_finite() {
+            self.arc_start.rem_euclid(360.0)
+        } else {
+            0.0
+        };
+        self.arc_sweep = if self.arc_sweep.is_finite() {
+            self.arc_sweep.clamp(0.01, 360.0)
+        } else {
+            360.0
+        };
+        self.hole_ratio = if self.hole_ratio.is_finite() {
+            self.hole_ratio.clamp(0.0, 0.95)
+        } else {
+            0.0
+        };
+        self
+    }
+}
+
+impl Default for ShapeGeometry {
+    fn default() -> Self {
+        Self {
+            kind: ShapeKind::Rectangle,
+            sides: 5,
+            inner_ratio: 0.5,
+            corner_radii: [0.0; 4],
+            arc_start: 0.0,
+            arc_sweep: 360.0,
+            hole_ratio: 0.0,
+        }
+    }
+}
+
+/// Which side of a generated outline receives its border.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShapeStrokeAlign {
+    /// Keep the complete border inside the filled outline.
+    Inner,
+    /// Split the border equally across the outline.
+    #[default]
+    Center,
+    /// Keep the complete border outside the filled outline.
+    Outer,
+}
+
+/// A generated shape's optional border. Width is a fraction of the shorter
+/// output edge, so it stays visually consistent across export resolutions.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ShapeStroke {
+    /// Solid CSS-style colour.
+    pub color: String,
+    /// Border width as a fraction of the shorter output edge.
+    pub width: f64,
+    /// Border alpha, independently adjustable from the colour picker.
+    pub opacity: f64,
+    /// Whether the border grows into, across or out of the outline.
+    pub align: ShapeStrokeAlign,
+}
+
+impl ShapeStroke {
+    /// Pulls authored values into the range the rasterizer accepts.
+    pub fn tidy(mut self) -> Self {
+        let base = Self::default();
+        if self.color.trim().is_empty() {
+            self.color = base.color;
+        }
+        self.width = if self.width.is_finite() {
+            self.width.clamp(0.0, 0.25)
+        } else {
+            base.width
+        };
+        self.opacity = if self.opacity.is_finite() {
+            self.opacity.clamp(0.0, 1.0)
+        } else {
+            base.opacity
+        };
+        self
+    }
+}
+
+impl Default for ShapeStroke {
+    fn default() -> Self {
+        Self {
+            color: "#ffffff".to_owned(),
+            width: 0.005,
+            opacity: 1.0,
+            align: ShapeStrokeAlign::Center,
+        }
+    }
+}
+
+/// A generated shape's optional soft shadow. Offsets are fractions of the
+/// output axes and blur is a fraction of the shorter output edge. The ordinary
+/// clip transform then scales and rotates the resulting shadow with the shape.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ShapeShadow {
+    /// Solid CSS-style colour.
+    pub color: String,
+    /// Shadow alpha.
+    pub opacity: f64,
+    /// Horizontal offset as a fraction of output width.
+    pub offset_x: f64,
+    /// Vertical offset as a fraction of output height.
+    pub offset_y: f64,
+    /// Blur radius as a fraction of the shorter output edge.
+    pub blur: f64,
+}
+
+impl ShapeShadow {
+    /// Pulls authored values into the range the rasterizer accepts.
+    pub fn tidy(mut self) -> Self {
+        let base = Self::default();
+        if self.color.trim().is_empty() {
+            self.color = base.color;
+        }
+        self.opacity = if self.opacity.is_finite() {
+            self.opacity.clamp(0.0, 1.0)
+        } else {
+            base.opacity
+        };
+        self.offset_x = if self.offset_x.is_finite() {
+            self.offset_x.clamp(-0.5, 0.5)
+        } else {
+            base.offset_x
+        };
+        self.offset_y = if self.offset_y.is_finite() {
+            self.offset_y.clamp(-0.5, 0.5)
+        } else {
+            base.offset_y
+        };
+        self.blur = if self.blur.is_finite() {
+            self.blur.clamp(0.0, 0.25)
+        } else {
+            base.blur
+        };
+        self
+    }
+}
+
+impl Default for ShapeShadow {
+    fn default() -> Self {
+        Self {
+            color: "#000000".to_owned(),
+            opacity: 0.35,
+            offset_x: 0.015,
+            offset_y: 0.02,
+            blur: 0.015,
+        }
+    }
+}
+
+/// A generated shape's outline, fill and authored size. Width and height are
+/// frame fractions so the same project keeps its composition at every export
+/// resolution; the clip's ordinary transform moves, scales and rotates it.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ShapeStyle {
+    /// The outline recipe.
+    pub geometry: ShapeGeometry,
+    /// Solid CSS-style `#rrggbb` or `#rrggbbaa` fill.
+    pub fill: String,
+    /// Authored width as a fraction of the output frame.
+    pub width: f64,
+    /// Authored height as a fraction of the output frame.
+    pub height: f64,
+    /// Border around the generated outline. Absent means no border.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stroke: Option<ShapeStroke>,
+    /// Soft shadow under the generated outline. Absent means no shadow.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<ShapeShadow>,
+}
+
+impl ShapeStyle {
+    /// Makes a hand-authored style safe and visible.
+    pub fn tidy(mut self) -> Self {
+        let base = Self::default();
+        self.geometry = self.geometry.tidy();
+        self.width = if self.width.is_finite() {
+            self.width.clamp(0.01, 2.0)
+        } else {
+            base.width
+        };
+        self.height = if self.height.is_finite() {
+            self.height.clamp(0.01, 2.0)
+        } else {
+            base.height
+        };
+        if self.fill.trim().is_empty() {
+            self.fill = base.fill;
+        }
+        self.stroke = self.stroke.map(ShapeStroke::tidy);
+        self.shadow = self.shadow.map(ShapeShadow::tidy);
+        self
+    }
+}
+
+impl Default for ShapeStyle {
+    fn default() -> Self {
+        Self {
+            geometry: ShapeGeometry::default(),
+            fill: "#7c3aed".to_owned(),
+            width: 0.25,
+            height: 0.25,
+            stroke: None,
+            shadow: None,
+        }
+    }
+}
+
+/// The layout used to turn frequency bands into a generated visual.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpectrumMode {
+    /// Vertical bars growing from the bottom edge.
+    #[default]
+    Bars,
+    /// Bars mirrored around the horizontal centre line.
+    Mirror,
+    /// Bars radiating outwards around a circle.
+    Radial,
+}
+
+/// The resolution-independent look and analysis controls for an
+/// audio-reactive spectrum clip.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SpectrumStyle {
+    /// Arrangement of the frequency bars.
+    pub mode: SpectrumMode,
+    /// Number of logarithmically spaced frequency bands.
+    pub bars: u32,
+    /// Lowest represented frequency in hertz.
+    pub min_frequency: f64,
+    /// Highest represented frequency in hertz.
+    pub max_frequency: f64,
+    /// Temporal smoothing, from immediate at zero to slow decay near one.
+    pub smoothing: f64,
+    /// Linear multiplier applied after the spectrum is normalized.
+    pub sensitivity: f64,
+    /// Empty fraction between adjacent bars.
+    pub gap: f64,
+    /// Colour at the quiet/low end of the gradient.
+    pub color_low: String,
+    /// Colour at the loud/high end of the gradient.
+    pub color_high: String,
+    /// Background colour; transparent by default.
+    pub background: String,
+    /// Authored width as a fraction of the output frame.
+    pub width: f64,
+    /// Authored height as a fraction of the output frame.
+    pub height: f64,
+}
+
+impl SpectrumStyle {
+    /// Makes hand-authored analysis and layout values safe and visible.
+    pub fn tidy(mut self) -> Self {
+        let base = Self::default();
+        self.bars = self.bars.clamp(8, 256);
+        self.min_frequency = if self.min_frequency.is_finite() {
+            self.min_frequency.clamp(10.0, 20_000.0)
+        } else {
+            base.min_frequency
+        };
+        self.max_frequency = if self.max_frequency.is_finite() {
+            self.max_frequency.clamp(self.min_frequency + 1.0, 24_000.0)
+        } else {
+            base.max_frequency
+        };
+        self.smoothing = if self.smoothing.is_finite() {
+            self.smoothing.clamp(0.0, 0.99)
+        } else {
+            base.smoothing
+        };
+        self.sensitivity = if self.sensitivity.is_finite() {
+            self.sensitivity.clamp(0.1, 10.0)
+        } else {
+            base.sensitivity
+        };
+        self.gap = if self.gap.is_finite() {
+            self.gap.clamp(0.0, 0.95)
+        } else {
+            base.gap
+        };
+        self.width = if self.width.is_finite() {
+            self.width.clamp(0.01, 2.0)
+        } else {
+            base.width
+        };
+        self.height = if self.height.is_finite() {
+            self.height.clamp(0.01, 2.0)
+        } else {
+            base.height
+        };
+        if self.color_low.trim().is_empty() {
+            self.color_low = base.color_low;
+        }
+        if self.color_high.trim().is_empty() {
+            self.color_high = base.color_high;
+        }
+        if self.background.trim().is_empty() {
+            self.background = base.background;
+        }
+        self
+    }
+}
+
+impl Default for SpectrumStyle {
+    fn default() -> Self {
+        Self {
+            mode: SpectrumMode::Bars,
+            bars: 64,
+            min_frequency: 20.0,
+            max_frequency: 20_000.0,
+            smoothing: 0.65,
+            sensitivity: 1.0,
+            gap: 0.2,
+            color_low: "#22d3ee".to_owned(),
+            color_high: "#a855f7".to_owned(),
+            background: "#00000000".to_owned(),
+            width: 0.75,
+            height: 0.3,
+        }
     }
 }
 
@@ -398,6 +831,97 @@ impl AppliedFilter {
             run.sort_by(|a, b| a.at.total_cmp(&b.at));
         }
         self.keys.retain(|_, run| !run.is_empty());
+    }
+}
+
+/// A clip-local geometric mask, independent of the AI-assisted [`Cutout`].
+///
+/// Locations and extents are fractions of the clip's own box. Pen nodes use
+/// the centred unit square `[-0.5, 0.5]`, matching CartCut's authored paths.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeometricMask {
+    /// Built-in outline or an authored pen path.
+    pub shape: GeometricMaskShape,
+    /// Centre in the clip box, `(0.5, 0.5)` being centred.
+    pub location: [f64; 2],
+    /// Width and height as fractions of the clip box.
+    pub size: [f64; 2],
+    /// Clockwise degrees about the mask centre.
+    pub rotation: f64,
+    /// Edge softness as a fraction of the clip box's width.
+    pub feather: f64,
+    /// Corner rounding in `0..=1` of half the shorter mask side.
+    pub roundness: f64,
+    /// Keep the outside rather than the inside.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub invert: bool,
+    /// Width divided by height of the CartCut element box.
+    #[serde(default = "unity")]
+    pub box_aspect: f64,
+    /// Closed cubic nodes for [`GeometricMaskShape::Pen`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub path: Vec<GeometricMaskNode>,
+}
+
+/// The four geometric masks CartCut authors.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GeometricMaskShape {
+    /// A four-corner box, optionally rounded.
+    Rectangle,
+    /// A five-point star, optionally rounded.
+    Star,
+    /// The built-in cubic heart outline.
+    Heart,
+    /// A closed path authored from anchors and cubic handles.
+    Pen,
+}
+
+/// One anchor and its optional incoming/outgoing cubic handles.
+/// Handles are offsets from `point`, not absolute positions.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeometricMaskNode {
+    /// Anchor in the centred unit square.
+    pub point: [f64; 2],
+    /// Incoming cubic handle offset from `point`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incoming: Option<[f64; 2]>,
+    /// Outgoing cubic handle offset from `point`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outgoing: Option<[f64; 2]>,
+}
+
+impl GeometricMask {
+    /// Repairs hand-edited mask values without turning a bad mask into a bad
+    /// project. A pen path with fewer than three readable anchors is dropped.
+    pub fn tidy(mut self) -> GeometricMask {
+        fn finite(value: f64, fallback: f64) -> f64 {
+            if value.is_finite() { value } else { fallback }
+        }
+        self.location = [finite(self.location[0], 0.5), finite(self.location[1], 0.5)];
+        self.size = [
+            finite(self.size[0], 1.0).max(0.0),
+            finite(self.size[1], 1.0).max(0.0),
+        ];
+        self.rotation = finite(self.rotation, 0.0);
+        self.feather = finite(self.feather, 0.0).clamp(0.0, 1.0);
+        self.roundness = finite(self.roundness, 0.0).clamp(0.0, 1.0);
+        self.box_aspect = finite(self.box_aspect, 1.0).clamp(0.01, 100.0);
+        self.path.retain(|node| {
+            node.point.iter().all(|value| value.is_finite())
+                && node
+                    .incoming
+                    .is_none_or(|point| point.iter().all(|value| value.is_finite()))
+                && node
+                    .outgoing
+                    .is_none_or(|point| point.iter().all(|value| value.is_finite()))
+        });
+        if self.shape == GeometricMaskShape::Pen && self.path.len() < 3 {
+            self.path.clear();
+        }
+        self
     }
 }
 
@@ -1167,6 +1691,11 @@ pub struct Clip {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(deserialize_with = "wire::maybe")]
     pub crop: Option<Crop>,
+    /// A clip-local shape mask imported from CartCut. This is separate from
+    /// [`Cutout`], which is an AI subject mask backed by analysed frames.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "wire::maybe")]
+    pub mask: Option<GeometricMask>,
     /// The background taken away by a mask rather than a key colour; see
     /// [`Cutout`]. Keying by colour is a package on `video_effects`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1203,6 +1732,14 @@ pub struct Clip {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[serde(deserialize_with = "wire::maybe")]
     pub text: Option<TextStyle>,
+    /// The generated visual, when this is a shape clip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "wire::maybe")]
+    pub shape: Option<ShapeStyle>,
+    /// The generated visual, when this is an audio-reactive spectrum clip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "wire::maybe")]
+    pub spectrum: Option<SpectrumStyle>,
     /// Fields this build does not know, kept so a document written by a
     /// newer or a different build round-trips through this one intact.
     #[serde(flatten, default, skip_serializing_if = "Map::is_empty")]
@@ -1289,6 +1826,7 @@ impl Clip {
             flip_v: false,
             blend: String::new(),
             crop: None,
+            mask: None,
             cutout: None,
             filters: Vec::new(),
             video_effects: Vec::new(),
@@ -1297,6 +1835,8 @@ impl Clip {
             detached_from: None,
             transition_in: None,
             text: None,
+            shape: None,
+            spectrum: None,
             extra: Map::new(),
         }
     }
@@ -1342,7 +1882,12 @@ impl Clip {
             .take()
             .map(Crop::tidy)
             .filter(|crop| !crop.is_none());
+        self.mask = self.mask.take().map(GeometricMask::tidy).and_then(|mask| {
+            (mask.shape != GeometricMaskShape::Pen || mask.path.len() >= 3).then_some(mask)
+        });
         self.cutout = self.cutout.take().map(Cutout::tidy);
+        self.shape = self.shape.take().map(ShapeStyle::tidy);
+        self.spectrum = self.spectrum.take().map(SpectrumStyle::tidy);
         if let Some(transition) = self.transition_in.as_mut() {
             transition.duration = finite(transition.duration, 1.0).max(MIN_TRANSITION);
         }

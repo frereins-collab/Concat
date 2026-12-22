@@ -10,7 +10,8 @@ import { DockDivider, DockSide, SeatBox } from "dock.slint";
 import { PaneKind } from "workspace/pane-switcher.slint";
 import { MenuItemData } from "primitives/context-menu.slint";
 import {
-    ClipData, ClipField, ClipTextField, DropData, SelectedClipData,
+    ClipData, ClipField, ClipShapeColourField, ClipShapeField, ClipSpectrumColourField,
+    ClipSpectrumField, ClipTextField, DropData, SelectedClipData,
     StageGuideData, StageItemData, TimelineTabData, TimelineTool, TrackData,
     TrackSize,
 } from "timeline/model.slint";
@@ -97,6 +98,9 @@ export global Editor {
     /// A title placed at the playhead in the look `preset` names;
     /// "default" is the plain title.
     callback library-add-text(preset: string);
+    /// A vector shape placed at the playhead. `kind` is one of the stable
+    /// lowercase document names: rectangle, ellipse, triangle, polygon, star.
+    callback library-add-shape(kind: string);
     callback library-apply-effect(effect-id: string);
     callback library-apply-transition(transition-id: string);
     /// Filters page: lay the look down as a layer at the playhead.
@@ -128,6 +132,10 @@ export global Editor {
     callback clip-set(field: ClipField, value: float);
     callback clip-set-text(field: ClipTextField, value: string);
     callback clip-set-colour(field: ClipTextField, value: color);
+    callback clip-set-shape(field: ClipShapeField, value: float);
+    callback clip-set-shape-colour(field: ClipShapeColourField, value: color);
+    callback clip-set-spectrum(field: ClipSpectrumField, value: float);
+    callback clip-set-spectrum-colour(field: ClipSpectrumColourField, value: color);
     callback clip-commit();
 
     // The effect catalogue's shelves, published once, and the selected

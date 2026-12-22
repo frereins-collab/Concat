@@ -110,12 +110,13 @@ pub fn probe(path: impl AsRef<Path>) -> Result<MediaInfo> {
                     .map(str::to_owned)
                     .unwrap_or_default()
             };
+            let title = preferred_title(tag("title"), tag("handler_name"));
             AudioStream {
                 index: stream.index() as u32,
                 codec: parameters.id().name().to_owned(),
                 sample_rate: parameters.sample_rate(),
                 channels: parameters.ch_layout().channels(),
-                title: tag("title"),
+                title,
                 language: tag("language"),
             }
         })
@@ -133,6 +134,17 @@ pub fn probe(path: impl AsRef<Path>) -> Result<MediaInfo> {
 
 fn is_audio(stream: &ffmpeg::format::stream::Stream<'_>) -> bool {
     stream.parameters().medium() == ffmpeg::media::Type::Audio
+}
+
+/// MP4 stores an audio track's human name as `handler_name`, while Matroska
+/// and most other containers use `title`. Prefer the portable tag and fall
+/// back to the MP4 one so both appear identically in the editor.
+fn preferred_title(title: String, handler_name: String) -> String {
+    if title.is_empty() {
+        handler_name
+    } else {
+        title
+    }
 }
 
 /// The audio stream a caller means: `wanted`, when it names an audio stream
@@ -260,5 +272,17 @@ mod tests {
     #[test]
     fn a_missing_file_is_an_error_not_a_panic() {
         assert!(probe("does-not-exist.mp4").is_err());
+    }
+
+    #[test]
+    fn mp4_handler_name_is_the_audio_title_fallback() {
+        assert_eq!(
+            preferred_title(String::new(), "System Audio".to_owned()),
+            "System Audio"
+        );
+        assert_eq!(
+            preferred_title("Microphone".to_owned(), "SoundHandler".to_owned()),
+            "Microphone"
+        );
     }
 }

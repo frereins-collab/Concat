@@ -42,6 +42,14 @@ pub struct Host {
     pub speech: Arc<Speech>,
     /// Titles painted to pictures, and the cache of them.
     pub titles: concat_host::Titles,
+    /// Generated shapes painted to pictures, and the cache of them.
+    pub shapes: concat_host::Shapes,
+    /// The one native screen or microphone capture that may be running.
+    pub recorder: concat_host::recording::Recorder,
+    /// Interrupted captures salvaged before the first project opens.
+    pub recording_recovery: concat_host::recording::RecoveryReport,
+    /// Audio-reactive spectra painted for the current monitor instant.
+    pub spectra: concat_host::Spectra,
     /// The cutout models, and the masks they find for the project's media.
     pub cutouts: Arc<concat_host::Cutouts>,
     /// The brush model, and the regions it reads under smart strokes.
@@ -67,8 +75,13 @@ impl Host {
     pub fn start(gpu: Option<Gpu>) -> Result<Host, String> {
         let dirs = AppDirs::locate()?;
         let _ = std::fs::create_dir_all(&dirs.config);
+        let recording_recovery = concat_host::recording::recover_interrupted(&dirs);
         Ok(Host {
             titles: concat_host::Titles::new(&dirs),
+            shapes: concat_host::Shapes::new(&dirs),
+            recorder: concat_host::recording::Recorder::default(),
+            recording_recovery,
+            spectra: concat_host::Spectra::new(),
             cutouts: Arc::new(concat_host::Cutouts::new(&dirs.data)),
             brushes: Arc::new(concat_host::Brushes::new(&dirs.data)),
             enhancers: Arc::new(concat_host::Enhancers::new(&dirs.data)),

@@ -16,8 +16,13 @@ concat-core.workspace = true
 concat-media.workspace = true
 concat-project.workspace = true
 concat-export.workspace = true
+concat-effects.workspace = true
 # Titles become pictures here; see titles.rs.
 concat-text.workspace = true
+# Generated vector shapes become cached still pictures beside titles.
+concat-shape.workspace = true
+# Audio-reactive clips use the same native FFT and painter in preview/export.
+concat-spectrum.workspace = true
 # The cutout models and their masks; `infer` because the host is what
 # runs them, and ureq because the host is what fetches them.
 concat-vision = { workspace = true, features = ["infer"] }
@@ -36,11 +41,24 @@ log = { version = "0.4", features = ["std"] }
 concat-render.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
+# CartCut `.ngt` projects are ZIP containers. Only Deflate is needed for
+# archives written by JSZip; keeping the rest off avoids crypto/time baggage.
+zip = { version = "2.4.2", default-features = false, features = ["deflate"] }
 
 # Engine-owned audio playback: cpal talks to the output device, memmap2 keeps
 # decoded PCM disk-backed instead of resident.
-cpal = "0.16"
+cpal = "0.17"
 memmap2 = "0.9"
+
+[target.'cfg(windows)'.dependencies]
+# Screen capture is placed in a kill-on-close job so FFmpeg cannot survive an
+# editor crash and keep the desktop recording indefinitely.
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Threading",
+] }
 
 [lints]
 workspace = true

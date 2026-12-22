@@ -80,6 +80,7 @@ const GRAPHS_KEPT: usize = 8;
 /// A kept graph: what it was built for, and the graph.
 type Kept = ((String, u32, u32), filter::Graph);
 
+#[cfg(not(windows))]
 thread_local! {
     /// Built graphs by their spec and input size, this thread's own: a
     /// graph is a parse and a validation, which the monitor path paid for
@@ -88,6 +89,15 @@ thread_local! {
     /// cap is reached. A graph is taken out while in use, so a re-entrant
     /// call builds its own.
     static GRAPHS: std::cell::RefCell<Vec<Kept>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(windows)]
+thread_local! {
+    /// FFmpeg 8.1 can wait forever while a cached filter graph is destroyed
+    /// from a terminating Windows worker thread. Keep the same bounded cache
+    /// for the thread's lifetime, but let the process reclaim it at shutdown.
+    static GRAPHS: std::mem::ManuallyDrop<std::cell::RefCell<Vec<Kept>>> =
+        const { std::mem::ManuallyDrop::new(std::cell::RefCell::new(Vec::new())) };
 }
 
 /// One RGBA picture in, `spec` - a whole filtergraph, ending in the size

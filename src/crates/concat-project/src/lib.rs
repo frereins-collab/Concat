@@ -40,7 +40,9 @@ mod tests {
     use crate::doc::DocumentSettings;
     use crate::editor::Editor;
     use crate::model::{
-        AudioTrack, ClipKind, MediaItem, MediaKind, MediaOrigin, Project, TextStyle,
+        AudioTrack, ClipKind, MediaItem, MediaKind, MediaOrigin, Project, ShapeGeometry, ShapeKind,
+        ShapeShadow, ShapeStroke, ShapeStrokeAlign, ShapeStyle, SpectrumMode, SpectrumStyle,
+        TextStyle,
     };
 
     fn media(path: &str, duration: f64, has_audio: bool) -> Command {
@@ -98,6 +100,259 @@ mod tests {
             rate_num: 30,
             rate_den: 1,
         }
+    }
+
+    /// A picture on the timeline is not necessarily backed by media. Keeping
+    /// these meanings apart lets generated visuals join the first set without
+    /// reaching the decoder, relinker or cutout analyser.
+    #[test]
+    fn clip_kind_distinguishes_media_sources_from_rendered_pictures() {
+        assert!(ClipKind::Video.is_source_picture());
+        assert!(ClipKind::Image.is_source_picture());
+        assert!(!ClipKind::Text.is_source_picture());
+        assert!(!ClipKind::Shape.is_source_picture());
+        assert!(!ClipKind::Spectrum.is_source_picture());
+        assert!(!ClipKind::Audio.is_source_picture());
+        assert!(!ClipKind::Layer.is_source_picture());
+
+        assert!(ClipKind::Video.renders_picture());
+        assert!(ClipKind::Image.renders_picture());
+        assert!(ClipKind::Text.renders_picture());
+        assert!(ClipKind::Shape.renders_picture());
+        assert!(ClipKind::Spectrum.renders_picture());
+        assert!(!ClipKind::Audio.renders_picture());
+        assert!(!ClipKind::Layer.renders_picture());
+
+        assert!(ClipKind::Video.has_media());
+        assert!(ClipKind::Image.has_media());
+        assert!(ClipKind::Audio.has_media());
+        assert!(!ClipKind::Text.has_media());
+        assert!(!ClipKind::Shape.has_media());
+        assert!(!ClipKind::Spectrum.has_media());
+        assert!(!ClipKind::Layer.has_media());
+    }
+
+    #[test]
+    fn a_shape_is_media_free_tidy_and_undoable() {
+        let mut editor = Editor::new();
+        let original = editor.project().clone();
+        let id = editor
+            .apply(Command::AddShapeClip {
+                track_id: None,
+                start: -2.0,
+                duration: Some(0.0),
+                style: Some(ShapeStyle {
+                    geometry: ShapeGeometry {
+                        kind: ShapeKind::Star,
+                        sides: 100,
+                        inner_ratio: -1.0,
+                        ..ShapeGeometry::default()
+                    },
+                    fill: String::new(),
+                    width: 8.0,
+                    height: f64::NAN,
+                    ..ShapeStyle::default()
+                }),
+            })
+            .expect_err("commands carrying NaN are refused");
+        assert_eq!(id, crate::CommandError::NotANumber);
+        assert_eq!(editor.project(), &original);
+
+        let id = editor
+            .apply(Command::AddShapeClip {
+                track_id: None,
+                start: -2.0,
+                duration: Some(0.0),
+                style: Some(ShapeStyle {
+                    geometry: ShapeGeometry {
+                        kind: ShapeKind::Star,
+                        sides: 100,
+                        inner_ratio: -1.0,
+                        ..ShapeGeometry::default()
+                    },
+                    fill: String::new(),
+                    width: 8.0,
+                    height: 0.0,
+                    ..ShapeStyle::default()
+                }),
+            })
+            .expect("adds")
+            .created_id
+            .expect("id");
+        let clip = editor.project().active().clip(&id).expect("shape");
+        let shape = clip.shape.as_ref().expect("style");
+        assert_eq!(clip.kind, ClipKind::Shape);
+        assert!(clip.media_id.is_empty());
+        assert_eq!(clip.name, "Star");
+        assert_eq!(clip.start, 0.0);
+        assert_eq!(shape.geometry.sides, 64);
+        assert_eq!(shape.geometry.inner_ratio, 0.05);
+        assert_eq!(shape.fill, "#7c3aed");
+        assert_eq!(shape.width, 2.0);
+        assert_eq!(shape.height, 0.01);
+
+        let document = crate::to_document(&settings(), editor.project());
+        let loaded = crate::from_document(&document).expect("loads");
+        assert_eq!(
+            loaded.active().clip(&id),
+            editor.project().active().clip(&id)
+        );
+
+        assert!(editor.undo());
+        assert_eq!(editor.project(), &original);
+        assert!(editor.redo());
+        assert!(editor.project().active().clip(&id).is_some());
+    }
+
+    #[test]
+    fn shape_geometry_and_decorations_tidy_and_round_trip() {
+        let mut editor = Editor::new();
+        let mut broken = ShapeStyle::default();
+        broken.shadow = Some(ShapeShadow {
+            offset_x: f64::NAN,
+            ..ShapeShadow::default()
+        });
+        assert_eq!(
+            editor
+                .apply(Command::AddShapeClip {
+                    track_id: None,
+                    start: 0.0,
+                    duration: Some(1.0),
+                    style: Some(broken),
+                })
+                .expect_err("a non-finite decoration is refused"),
+            crate::CommandError::NotANumber
+        );
+        let id = editor
+            .apply(Command::AddShapeClip {
+                track_id: None,
+                start: 0.0,
+                duration: Some(1.0),
+                style: Some(ShapeStyle {
+                    geometry: ShapeGeometry {
+                        kind: ShapeKind::Ellipse,
+                        corner_radii: [-1.0, 0.1, 2.0, 0.25],
+                        arc_start: -90.0,
+                        arc_sweep: 900.0,
+                        hole_ratio: 2.0,
+                        ..ShapeGeometry::default()
+                    },
+                    stroke: Some(ShapeStroke {
+                        color: String::new(),
+                        width: 2.0,
+                        opacity: -1.0,
+                        align: ShapeStrokeAlign::Outer,
+                    }),
+                    shadow: Some(ShapeShadow {
+                        color: String::new(),
+                        opacity: 3.0,
+                        offset_x: -2.0,
+                        offset_y: 2.0,
+                        blur: 1.0,
+                    }),
+                    ..ShapeStyle::default()
+                }),
+            })
+            .expect("adds")
+            .created_id
+            .expect("id");
+        let shape = editor
+            .project()
+            .active()
+            .clip(&id)
+            .and_then(|clip| clip.shape.as_ref())
+            .expect("style");
+        assert_eq!(shape.geometry.corner_radii, [0.0, 0.1, 0.5, 0.25]);
+        assert_eq!(shape.geometry.arc_start, 270.0);
+        assert_eq!(shape.geometry.arc_sweep, 360.0);
+        assert_eq!(shape.geometry.hole_ratio, 0.95);
+        assert_eq!(shape.stroke.as_ref().expect("stroke").color, "#ffffff");
+        assert_eq!(shape.stroke.as_ref().expect("stroke").width, 0.25);
+        assert_eq!(shape.stroke.as_ref().expect("stroke").opacity, 0.0);
+        assert_eq!(shape.shadow.as_ref().expect("shadow").color, "#000000");
+        assert_eq!(shape.shadow.as_ref().expect("shadow").opacity, 1.0);
+        assert_eq!(shape.shadow.as_ref().expect("shadow").offset_x, -0.5);
+        assert_eq!(shape.shadow.as_ref().expect("shadow").offset_y, 0.5);
+        assert_eq!(shape.shadow.as_ref().expect("shadow").blur, 0.25);
+
+        let document = crate::to_document(&settings(), editor.project());
+        let loaded = crate::from_document(&document).expect("loads");
+        assert_eq!(
+            loaded.active().clip(&id),
+            editor.project().active().clip(&id)
+        );
+    }
+
+    #[test]
+    fn a_spectrum_is_media_free_tidy_round_trips_and_undoes() {
+        let mut editor = Editor::new();
+        let original = editor.project().clone();
+        assert_eq!(
+            editor
+                .apply(Command::AddSpectrumClip {
+                    track_id: None,
+                    start: 0.0,
+                    duration: Some(1.0),
+                    style: Some(SpectrumStyle {
+                        smoothing: f64::NAN,
+                        ..SpectrumStyle::default()
+                    }),
+                })
+                .expect_err("a non-finite spectrum is refused"),
+            crate::CommandError::NotANumber
+        );
+        let id = editor
+            .apply(Command::AddSpectrumClip {
+                track_id: None,
+                start: -1.0,
+                duration: Some(0.0),
+                style: Some(SpectrumStyle {
+                    mode: SpectrumMode::Radial,
+                    bars: 2,
+                    min_frequency: -10.0,
+                    max_frequency: 99_000.0,
+                    smoothing: 2.0,
+                    sensitivity: 0.0,
+                    gap: 4.0,
+                    color_low: String::new(),
+                    color_high: String::new(),
+                    background: String::new(),
+                    width: 9.0,
+                    height: 0.0,
+                }),
+            })
+            .expect("adds")
+            .created_id
+            .expect("id");
+        let clip = editor.project().active().clip(&id).expect("spectrum");
+        let style = clip.spectrum.as_ref().expect("style");
+        assert_eq!(clip.kind, ClipKind::Spectrum);
+        assert!(clip.media_id.is_empty());
+        assert_eq!(clip.name, "Spectrum");
+        assert_eq!(clip.start, 0.0);
+        assert_eq!(style.mode, SpectrumMode::Radial);
+        assert_eq!(style.bars, 8);
+        assert_eq!(style.min_frequency, 10.0);
+        assert_eq!(style.max_frequency, 24_000.0);
+        assert_eq!(style.smoothing, 0.99);
+        assert_eq!(style.sensitivity, 0.1);
+        assert_eq!(style.gap, 0.95);
+        assert_eq!(style.color_low, "#22d3ee");
+        assert_eq!(style.color_high, "#a855f7");
+        assert_eq!(style.background, "#00000000");
+        assert_eq!(style.width, 2.0);
+        assert_eq!(style.height, 0.01);
+
+        let document = crate::to_document(&settings(), editor.project());
+        let loaded = crate::from_document(&document).expect("loads");
+        assert_eq!(
+            loaded.active().clip(&id),
+            editor.project().active().clip(&id)
+        );
+        assert!(editor.undo());
+        assert_eq!(editor.project(), &original);
+        assert!(editor.redo());
+        assert!(editor.project().active().clip(&id).is_some());
     }
 
     /// Over JSON a null crop takes the crop off, as the patch documents:
@@ -1317,7 +1572,7 @@ mod tests {
         document["futureSetting"] = json!({ "on": true });
         document["timelines"][0]["colourSpace"] = json!("rec709");
         document["timelines"][0]["tracks"][0]["name"] = json!("Dialogue");
-        document["timelines"][0]["clips"][0]["mask"] = json!({ "shape": "ellipse" });
+        document["timelines"][0]["clips"][0]["futureMask"] = json!({ "shape": "ellipse" });
         document["media"][0]["proxy"] = json!("/proxies/a.mp4");
 
         let loaded = Editor::from_document(&document).expect("loads");
@@ -1327,7 +1582,7 @@ mod tests {
                 .active()
                 .clip(&clip_id)
                 .expect("clip")
-                .extra["mask"]["shape"],
+                .extra["futureMask"]["shape"],
             "ellipse"
         );
         let saved = loaded.to_document(&settings());
@@ -1335,13 +1590,13 @@ mod tests {
         assert_eq!(saved["timelines"][0]["colourSpace"], "rec709");
         assert_eq!(saved["timelines"][0]["tracks"][0]["name"], "Dialogue");
         assert_eq!(
-            saved["timelines"][0]["clips"][0]["mask"]["shape"],
+            saved["timelines"][0]["clips"][0]["futureMask"]["shape"],
             "ellipse"
         );
         assert_eq!(saved["media"][0]["proxy"], "/proxies/a.mp4");
         // The flat mirror carries the clip's unknown field too: it is the
         // same clip serialised twice.
-        assert_eq!(saved["clips"][0]["mask"]["shape"], "ellipse");
+        assert_eq!(saved["clips"][0]["futureMask"]["shape"], "ellipse");
         // And the writer's own fields are never duplicated from `extra`.
         assert_eq!(
             loaded.project().extra.len(),
@@ -3371,6 +3626,18 @@ mod tests {
                 style: Some(TextStyle::default()),
                 duration: Some(2.0),
                 offset_y: Some(0.4),
+            },
+            Command::AddShapeClip {
+                track_id: Some("T1".to_owned()),
+                start: 0.0,
+                duration: Some(2.0),
+                style: Some(ShapeStyle::default()),
+            },
+            Command::AddSpectrumClip {
+                track_id: Some("T1".to_owned()),
+                start: 0.0,
+                duration: Some(2.0),
+                style: Some(SpectrumStyle::default()),
             },
             Command::MoveClips {
                 moves: vec![ClipMove {

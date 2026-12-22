@@ -356,18 +356,50 @@ impl WgpuCompositor {
     /// itself and hands the result to [`WgpuCompositor::with_device`].
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new() -> Option<Self> {
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-        // The GPU where there is one; the software adapter where there is
-        // not, which draws the same pictures, slower - the one road left
-        // since the CPU compositor went.
-        let adapter = [false, true].into_iter().find_map(|software| {
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                force_fallback_adapter: software,
-                ..Default::default()
-            }))
+        Self::open_before(false).or_else(|| Self::open_before(true))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open_before(software: bool) -> Option<Self> {
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name(if software {
+                "concat-software-gpu".to_owned()
+            } else {
+                "concat-hardware-gpu".to_owned()
+            })
+            .spawn(move || {
+                let _ = send.send(Self::open(software));
+            })
+            .ok()?;
+        receive
+            .recv_timeout(std::time::Duration::from_secs(10))
             .ok()
-        })?;
+            .flatten()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn open(software: bool) -> Option<Self> {
+        // Use the same native backend as the window. Probing every backend
+        // can select one Slint cannot share (Vulkan on Windows), and some
+        // drivers block indefinitely while wgpu probes an unused backend.
+        let backends = if cfg!(target_vendor = "apple") {
+            wgpu::Backends::METAL
+        } else if cfg!(windows) {
+            wgpu::Backends::DX12
+        } else {
+            wgpu::Backends::VULKAN
+        };
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            force_fallback_adapter: software,
+            ..Default::default()
+        }))
+        .ok()?;
         let (device, queue) =
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).ok()?;
         Some(Self::with_device(device, queue))
@@ -2292,15 +2324,21 @@ impl WgpuCompositor {
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = mapped_tx.send(result);
         });
-        if self
-            .device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .is_err()
-        {
-            return None;
-        }
-        if !matches!(mapped_rx.try_recv(), Ok(Ok(()))) {
-            return None;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if self.device.poll(wgpu::PollType::Poll).is_err() {
+                return None;
+            }
+            match mapped_rx.try_recv() {
+                Ok(Ok(())) => break,
+                Ok(Err(_)) => return None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => return None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+            if std::time::Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
 
         let mut frame = Frame::transparent(width, height);

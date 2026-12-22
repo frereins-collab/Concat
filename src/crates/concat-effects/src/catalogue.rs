@@ -813,12 +813,25 @@ impl Catalogue {
         dir: &Path,
         vet: &mut dyn FnMut(&Package) -> Result<(), String>,
     ) -> Vec<Error> {
+        Self::install_roots_with(&[dir], vet)
+    }
+
+    /// [`Catalogue::install_with`] for more than one package root. Roots are
+    /// loaded in order, so a machine-wide package keeps its id when a project
+    /// happens to carry another package with the same one. This is what lets a
+    /// portable project bring its own LUTs without copying them into the
+    /// user's permanent effect library.
+    pub fn install_roots_with(
+        dirs: &[&Path],
+        vet: &mut dyn FnMut(&Package) -> Result<(), String>,
+    ) -> Vec<Error> {
         let mut catalogue = Catalogue::compiled_in();
-        let mut errors = if dir.is_dir() {
-            catalogue.load_dir(dir)
-        } else {
-            Vec::new()
-        };
+        let mut errors = Vec::new();
+        for dir in dirs {
+            if dir.is_dir() {
+                errors.extend(catalogue.load_dir(dir));
+            }
+        }
         let refused: Vec<(String, String)> = catalogue
             .packages
             .iter()

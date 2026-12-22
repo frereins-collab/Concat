@@ -295,14 +295,28 @@ impl ExportPane {
             color_range: self.color_range(),
         };
         let (frame_w, frame_h) = studio.output_size();
-        let titles = studio
+        let mut generated: Vec<concat_export::ExportClip> = studio
             .host
             .titles
             .clips(session.project(), frame_w, frame_h)
             .into_iter()
             .map(|title| title.clip)
             .collect();
-        let mut request = export::request(session, &spec, titles);
+        generated.extend(
+            studio
+                .host
+                .shapes
+                .clips(session.project(), frame_w, frame_h)
+                .into_iter()
+                .map(|shape| shape.clip),
+        );
+        generated.extend(
+            studio
+                .host
+                .spectra
+                .export_clips(session.project(), frame_w, frame_h),
+        );
+        let mut request = export::request(session, &spec, generated);
         let (width, height) = self.size(studio);
         let (num, den) = EXPORT_RATES[self.rate.min(2)];
         request.width = width;

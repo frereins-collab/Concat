@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 Jareer and Concat contributors
+
+import { I18n } from "../i18n.slint";
+import { Row, Section, SectionBody, SectionHeader } from "../primitives/panel.slint";
+import { Select } from "../primitives/select.slint";
+import { NumberField } from "../primitives/number-field.slint";
+import { ColourField, InspectorFmt, Param, ParamFormat } from "controls.slint";
+import {
+    ClipField, ClipSpectrumColourField, ClipSpectrumField, SelectedClipData,
+} from "../timeline/model.slint";
+
+// Controls for the native FFT visualizer. Analysis values remain independent
+// of output resolution; size and position are fractions of the output frame.
+export component SpectrumPanel inherits VerticalLayout {
+    in property <SelectedClipData> selected;
+
+    callback set(field: ClipField, value: float);
+    callback set-spectrum(field: ClipSpectrumField, value: float);
+    callback set-colour(field: ClipSpectrumColourField, value: color);
+    callback commit();
+
+    property <int> mode;
+    property <float> bars;
+    property <float> min-frequency;
+    property <float> max-frequency;
+    property <float> smoothing;
+    property <float> sensitivity;
+    property <float> gap;
+    property <float> spectrum-w;
+    property <float> spectrum-h;
+    property <float> scale;
+    property <float> offset-x;
+    property <float> offset-y;
+    property <float> rotation;
+    property <float> clip-opacity;
+    property <[string]> modes: [I18n.t("Bars"), I18n.t("Mirror"), I18n.t("Radial")];
+
+    function seed() {
+        root.mode = root.selected.spectrum-mode;
+        root.bars = root.selected.spectrum-bars;
+        root.min-frequency = root.selected.spectrum-min-frequency;
+        root.max-frequency = root.selected.spectrum-max-frequency;
+        root.smoothing = root.selected.spectrum-smoothing;
+        root.sensitivity = root.selected.spectrum-sensitivity;
+        root.gap = root.selected.spectrum-gap;
+        root.spectrum-w = root.selected.spectrum-width;
+        root.spectrum-h = root.selected.spectrum-height;
+        root.scale = root.selected.scale;
+        root.offset-x = root.selected.offset-x;
+        root.offset-y = root.selected.offset-y;
+        root.rotation = root.selected.rotation;
+        root.clip-opacity = root.selected.opacity;
+    }
+
+    init => { root.seed(); }
+    changed selected => { root.seed(); }
+
+    Section {
+        analysis := SectionHeader {
+            title: I18n.t("Spectrum");
+            collapsible: true;
+            summary: root.modes[root.mode] + " · " + I18n.t1("{0} bars", "\{Math.round(root.bars)}");
+        }
+
+        if analysis.open: SectionBody {
+            Row {
+                label: I18n.t("Layout");
+                Select {
+                    options: root.modes;
+                    current <=> root.mode;
+                    changed(index) => {
+                        root.set-spectrum(ClipSpectrumField.mode, index);
+                        root.commit();
+                    }
+                }
+            }
+            Param {
+                label: I18n.t("Bars");
+                value <=> root.bars;
+                minimum: 8;
+                maximum: 256;
+                step: 1;
+                default-value: 64;
+                fmt: ParamFormat.steps;
+                changed(v) => { root.set-spectrum(ClipSpectrumField.bars, v); root.commit(); }
+            }
+            Row {
+                label: I18n.t("Frequency range");
+                NumberField {
+                    prefix: I18n.t("Low");
+                    unit: "Hz";
+                    value: root.min-frequency;
+                    minimum: 10;
+                    maximum: 20000;
+                    step: 10;
+                    changed(v) => {
+                        root.min-frequency = v;
+                        root.set-spectrum(ClipSpectrumField.min-frequency, v);
+                        root.commit();
+                    }
+                }
+                NumberField {
+                    prefix: I18n.t("High");
+                    unit: "Hz";
+                    value: root.max-frequency;
+                    minimum: 11;
+                    maximum: 24000;
+                    step: 100;
+                    changed(v) => {
+                        root.max-frequency = v;
+                        root.set-spectrum(ClipSpectrumField.max-frequency, v);
+                        root.commit();
+                    }
+                }
+            }
+            Param {
+                label: I18n.t("Smoothing");
+                value <=> root.smoothing;
+                minimum: 0;
+                maximum: 0.99;
+                step: 0.01;
+                default-value: 0.65;
+                fmt: ParamFormat.fraction;
+                changed(v) => { root.set-spectrum(ClipSpectrumField.smoothing, v); root.commit(); }
+            }
+            Param {
+                label: I18n.t("Sensitivity");
+                value <=> root.sensitivity;
+                minimum: 0.1;
+                maximum: 5;
+                step: 0.05;
+                default-value: 1;
+                fmt: ParamFormat.plain;
+                changed(v) => { root.set-spectrum(ClipSpectrumField.sensitivity, v); root.commit(); }
+            }
+            Param {
+                label: I18n.t("Gap");
+                value <=> root.gap;
+                minimum: 0;
+                maximum: 0.95;
+                step: 0.01;
+                default-value: 0.2;
+                fmt: ParamFormat.fraction;
+                changed(v) => { root.set-spectrum(ClipSpectrumField.gap, v); root.commit(); }
+            }
+        }
+    }
+
+    Section {
+        appearance := SectionHeader {
+            title: I18n.t("Appearance");
+            collapsible: true;
+            summary: root.selected.spectrum-low-hex + " → " + root.selected.spectrum-high-hex;
+        }
+        if appearance.open: SectionBody {
+            ColourField {
+                label: I18n.t("Low color");
+                value: root.selected.spectrum-low;
+                alpha: true;
+                changed(colour) => {
+                    root.set-colour(ClipSpectrumColourField.low, colour);
+                    root.commit();
+                }
+            }
+            ColourField {
+                label: I18n.t("High color");
+                value: root.selected.spectrum-high;
+                alpha: true;
+                changed(colour) => {
+                    root.set-colour(ClipSpectrumColourField.high, colour);
+                    root.commit();
+                }
+            }
+            ColourField {
+                label: I18n.t("Background");
+                value: root.selected.spectrum-background;
+                alpha: true;
+                changed(colour) => {
+                    root.set-colour(ClipSpectrumColourField.background, colour);
+                    root.commit();
+                }
+            }
+            Param {
+                label: I18n.t("Opacity");
+                value <=> root.clip-opacity;
+                minimum: 0;
+                maximum: 1;
+                step: 0.01;
+                default-value: 1;
+                fmt: ParamFormat.fraction;
+                changed(v) => { root.set(ClipField.opacity, v); root.commit(); }
+            }
+        }
+    }
+
+    Section {
+        layout := SectionHeader {
+            title: I18n.t("Transform");
+            collapsible: true;
+            summary: InspectorFmt.format(ParamFormat.fraction, root.scale)
+                + " · " + InspectorFmt.format(ParamFormat.degrees, root.rotation);
+        }
+        if layout.open: SectionBody {
+            Row {
+                label: I18n.t("Size");
+                NumberField {
+                    prefix: "W"; unit: "%";
+                    value: root.spectrum-w * 100;
+                    minimum: 1; maximum: 200; step: 1;
+                    changed(v) => {
+                        root.spectrum-w = v / 100;
+                        root.set-spectrum(ClipSpectrumField.width, root.spectrum-w);
+                        root.commit();
+                    }
+                }
+                NumberField {
+                    prefix: "H"; unit: "%";
+                    value: root.spectrum-h * 100;
+                    minimum: 1; maximum: 200; step: 1;
+                    changed(v) => {
+                        root.spectrum-h = v / 100;
+                        root.set-spectrum(ClipSpectrumField.height, root.spectrum-h);
+                        root.commit();
+                    }
+                }
+            }
+            Param {
+                label: I18n.t("Scale");
+                value <=> root.scale;
+                minimum: 0.01; maximum: 5; step: 0.01; default-value: 1;
+                fmt: ParamFormat.fraction;
+                changed(v) => { root.set(ClipField.scale, v); root.commit(); }
+            }
+            Row {
+                label: I18n.t("Position");
+                NumberField {
+                    prefix: "X"; unit: "%";
+                    value: root.offset-x * 100;
+                    minimum: -200; maximum: 200; step: 0.5; precision: 1;
+                    changed(v) => {
+                        root.offset-x = v / 100;
+                        root.set(ClipField.offset-x, root.offset-x);
+                        root.commit();
+                    }
+                }
+                NumberField {
+                    prefix: "Y"; unit: "%";
+                    value: root.offset-y * 100;
+                    minimum: -200; maximum: 200; step: 0.5; precision: 1;
+                    changed(v) => {
+                        root.offset-y = v / 100;
+                        root.set(ClipField.offset-y, root.offset-y);
+                        root.commit();
+                    }
+                }
+            }
+            Param {
+                label: I18n.t("Rotation");
+                value <=> root.rotation;
+                minimum: -180; maximum: 180; step: 1; default-value: 0;
+                fmt: ParamFormat.degrees;
+                changed(v) => { root.set(ClipField.rotation, v); root.commit(); }
+            }
+        }
+    }
+}

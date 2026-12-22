@@ -661,9 +661,23 @@ jobs:
           $name = "Concat-$env:VERSION-windows-${{ matrix.arch }}"
           New-Item -ItemType Directory -Force "stage\$name" | Out-Null
           Copy-Item "src\target\${{ matrix.target }}\app\concat.exe" "stage\$name\"
+          # ort-sys puts DirectML beside the app as a symlink to its cache;
+          # Copy-Item follows it, so the installer receives the real DLL.
+          # Without this the editor starts, but cutout inference cannot load
+          # its Windows accelerator on a clean machine.
+          Copy-Item "src\target\${{ matrix.target }}\app\DirectML.dll" "stage\$name\"
           Copy-Item "$env:FFMPEG_DIR\bin\*.dll" "stage\$name\"
           # The sherpa-onnx runtime, set aside by the download step above.
           Copy-Item "$env:SHERPA_DLL_DIR\*.dll" "stage\$name\"
+          # Skia, whisper.cpp and sherpa use the shared MSVC runtime. Ship
+          # the app-local redistributable set so a clean Windows install does
+          # not depend on another application having installed it first.
+          $crt = Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft Visual Studio\2022" `
+            -Directory -Filter Microsoft.VC143.CRT -Recurse |
+            Where-Object { $_.FullName -match "\\${{ matrix.wix }}\\Microsoft\.VC143\.CRT$" -and $_.FullName -notmatch "\\onecore\\" } |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $crt) { throw "The ${{ matrix.wix }} VC143 runtime was not found" }
+          Copy-Item "$($crt.FullName)\*.dll" "stage\$name\"
           Copy-Item LICENSE, THIRD_PARTY_NOTICES.md "stage\$name\"
           # The installer, from that folder: Inno Setup, which the x64
           # image carries and the ARM image is given. See

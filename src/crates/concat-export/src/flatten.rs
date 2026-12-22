@@ -44,7 +44,10 @@ pub fn flatten_timeline_in(
         .clips
         .iter()
         .filter_map(|clip| {
-            if clip.kind == ModelClipKind::Text {
+            if matches!(
+                clip.kind,
+                ModelClipKind::Text | ModelClipKind::Shape | ModelClipKind::Spectrum
+            ) {
                 return None;
             }
             let index = timeline
@@ -78,7 +81,10 @@ pub fn flatten_timeline_in(
                 ModelClipKind::Image => ClipKind::Image,
                 // Handled above; unreachable spelled as a skip so a new
                 // kind fails soft.
-                ModelClipKind::Text | ModelClipKind::Layer => return None,
+                ModelClipKind::Text
+                | ModelClipKind::Shape
+                | ModelClipKind::Spectrum
+                | ModelClipKind::Layer => return None,
             };
             Some(ExportClip {
                 path: media.path.clone(),
@@ -108,6 +114,7 @@ pub fn flatten_timeline_in(
                     .crop
                     .filter(|crop| !crop.is_none())
                     .map(|crop| [crop.left, crop.top, crop.right, crop.bottom]),
+                mask: clip.mask.clone(),
                 effects: clip.video_effects.clone(),
                 scale: export_base(clip, KeyProperty::Scale),
                 offset_x: export_base(clip, KeyProperty::OffsetX),
