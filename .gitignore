@@ -44,6 +44,9 @@ desktop.ini
 /*.aac
 /scratch_*
 
+# Local release staging and installer verification output.
+/stage/
+
 # Local environment
 .env
 .env.local
