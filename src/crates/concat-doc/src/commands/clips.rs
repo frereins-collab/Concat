@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::id::TypedId;
 use crate::model::{
     Content, Effect, Enhanced, Entry, Item, ItemId, LaneId, Link, LinkKind, Media, MediaCut,
-    MediaId, MediaKind, Picture, ShapeStyle, Sound, Take, Title,
+    MediaId, MediaKind, Picture, ShapeStyle, Sound, SpectrumStyle, Take, Title,
 };
 use crate::time::{Tick, TickDur, TickLen};
 
@@ -174,6 +174,28 @@ impl Ed<'_> {
             Content::Shape(style.cloned().unwrap_or_default()),
         );
         item.name = name.to_owned();
+        self.insert_item(item)
+    }
+
+    /// `addSpectrumClip`.
+    pub(crate) fn add_spectrum(
+        &mut self,
+        start: Tick,
+        len: Option<TickLen>,
+        style: Option<&SpectrumStyle>,
+        lane: Option<LaneId>,
+        above: bool,
+    ) -> Result<ItemId, CommandError> {
+        let start = floor_zero(start);
+        let len = len.unwrap_or(TITLE_LEN);
+        let lane = self.lane_for(lane, above, start, len)?;
+        let mut item = Item::new(
+            lane,
+            start,
+            len,
+            Content::Spectrum(style.cloned().unwrap_or_default().tidy()),
+        );
+        item.name = "Spectrum".to_owned();
         self.insert_item(item)
     }
 

@@ -12,8 +12,9 @@ use concat_doc::commands::{
 use concat_doc::model::{
     Background, BeatMarks, CaptionLook, Color, ColorRange, Content, Cover, Crop, Cutout,
     CutoutMode, Ease, Effect, EffectId, Frame, Item, ItemId, LaneId, LinkKind, Mask, MaskId, Media,
-    MediaId, MediaKind, Model, Motion, Move, SequenceId, ShapeStyle, Size, SpeedGraph, SpeedPoint,
-    Stabilize, Stroke, Subject, Take, TimeCurve, TimeMap, Title, VoiceKind, VoiceMix,
+    MediaId, MediaKind, Model, Motion, Move, SequenceId, ShapeStyle, Size, SpectrumMode,
+    SpectrumStyle, SpeedGraph, SpeedPoint, Stabilize, Stroke, Subject, Take, TimeCurve, TimeMap,
+    Title, VoiceKind, VoiceMix,
 };
 use concat_doc::{
     Budget, Document, Entry as Step, History, Origin, TICKS_PER_SECOND, Tick, TickDur, TickLen,
@@ -662,6 +663,65 @@ fn shapes_layers_and_transitions() {
     );
     assert!(matches!(refused, Err(CommandError::Broken(_))));
     assert_eq!(h.current().revision(), rev);
+}
+
+#[test]
+fn a_spectrum_is_added_patched_and_saved() {
+    let mut h = project();
+    let spectrum: ItemId = created(&exec(
+        &mut h,
+        Command::AddSpectrumClip {
+            start: secs(1.0),
+            len: None,
+            style: Some(SpectrumStyle {
+                mode: SpectrumMode::Radial,
+                bars: 96,
+                ..SpectrumStyle::default()
+            }),
+            lane: None,
+            above: true,
+        },
+    ));
+    let placed = item(&h, spectrum);
+    assert_eq!(placed.name, "Spectrum");
+    assert_eq!(placed.start, secs(1.0));
+    assert_eq!(placed.len, len(3.0));
+    assert!(matches!(
+        placed.content,
+        Content::Spectrum(SpectrumStyle {
+            mode: SpectrumMode::Radial,
+            bars: 96,
+            ..
+        })
+    ));
+
+    exec(
+        &mut h,
+        Command::UpdateClip {
+            item: spectrum,
+            patch: ItemPatch {
+                spectrum: Some(SpectrumStyle {
+                    mode: SpectrumMode::Mirror,
+                    bars: 1,
+                    sensitivity: 20.0,
+                    ..SpectrumStyle::default()
+                }),
+                ..ItemPatch::default()
+            },
+        },
+    );
+    let Content::Spectrum(style) = item(&h, spectrum).content else {
+        panic!("not a spectrum");
+    };
+    assert_eq!(style.mode, SpectrumMode::Mirror);
+    assert_eq!(style.bars, 8);
+    assert_eq!(style.sensitivity, 10.0);
+
+    let text = concat_doc::file::write(h.current());
+    assert!(text.contains("\"content\":{\"spectrum\":"), "{text}");
+    let opened = concat_doc::file::read(text.as_bytes()).expect("opens");
+    assert_eq!(opened.document.tables(), h.current().tables());
+    assert_eq!(concat_doc::file::write(&opened.document), text);
 }
 
 /// Captions take the top lane while nothing is on it, and a lane of their

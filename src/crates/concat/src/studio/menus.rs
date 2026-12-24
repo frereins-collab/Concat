@@ -141,6 +141,13 @@ pub(super) fn lay_copy(doc: &Doc, source: &Item, lane: LaneId) -> Option<Command
             lane: Some(lane),
             above: false,
         },
+        Content::Spectrum(style) => Command::AddSpectrumClip {
+            start,
+            len: Some(source.len),
+            style: Some(style.clone()),
+            lane: Some(lane),
+            above: false,
+        },
         Content::Layer | Content::SoundLayer => {
             let sound = matches!(source.content, Content::SoundLayer);
             let chain = if sound {
@@ -340,6 +347,10 @@ pub(super) fn match_commands(source: &Item, copy: ItemId, shift: TickDur) -> Vec
         opacity: Some(picture.opacity.value),
         keep_pitch: Some(source.sound.keep_pitch),
         shape: doc_view::shape(source).cloned(),
+        spectrum: match &source.content {
+            Content::Spectrum(style) => Some(style.clone()),
+            _ => None,
+        },
         title,
         cut_in: Some(None),
         volume: Some(source.sound.volume.value),

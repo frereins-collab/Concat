@@ -5,125 +5,12 @@
 //!
 //! The audio callback never runs this code. It hands samples to a worker,
 //! which applies the same real FFT and painter used for monitor and export.
-//! The authored style lives here for now so this engine stays independent
-//! while the document and UI integration are forward-ported.
+//! Authored settings live in `concat-doc`; this crate only analyses and
+//! paints them, so one project model feeds monitor and export alike.
 
+pub use concat_doc::model::{SpectrumMode, SpectrumStyle};
 use realfft::RealFftPlanner;
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
-
-/// The layout used to turn frequency bands into a generated visual.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum SpectrumMode {
-    /// Vertical bars growing from the bottom edge.
-    #[default]
-    Bars,
-    /// Bars mirrored around the horizontal centre line.
-    Mirror,
-    /// Bars radiating outwards around a circle.
-    Radial,
-}
-
-/// Resolution-independent analysis and appearance controls.
-#[derive(Clone, PartialEq, Debug)]
-pub struct SpectrumStyle {
-    /// Arrangement of the frequency bars.
-    pub mode: SpectrumMode,
-    /// Number of logarithmically spaced frequency bands.
-    pub bars: u32,
-    /// Lowest represented frequency in hertz.
-    pub min_frequency: f64,
-    /// Highest represented frequency in hertz.
-    pub max_frequency: f64,
-    /// Temporal smoothing, from immediate at zero to slow decay near one.
-    pub smoothing: f64,
-    /// Linear multiplier applied after normalization.
-    pub sensitivity: f64,
-    /// Empty fraction between adjacent bars.
-    pub gap: f64,
-    /// Colour at the quiet end of the gradient, as `#RRGGBB` or `#RRGGBBAA`.
-    pub color_low: String,
-    /// Colour at the loud end of the gradient.
-    pub color_high: String,
-    /// Background colour; transparent by default.
-    pub background: String,
-    /// Authored width as a fraction of the output frame.
-    pub width: f64,
-    /// Authored height as a fraction of the output frame.
-    pub height: f64,
-}
-
-impl SpectrumStyle {
-    /// Makes hand-authored analysis and layout values safe and visible.
-    #[must_use]
-    pub fn tidy(mut self) -> Self {
-        let base = Self::default();
-        self.bars = self.bars.clamp(8, 256);
-        self.min_frequency = if self.min_frequency.is_finite() {
-            self.min_frequency.clamp(10.0, 20_000.0)
-        } else {
-            base.min_frequency
-        };
-        self.max_frequency = if self.max_frequency.is_finite() {
-            self.max_frequency.clamp(self.min_frequency + 1.0, 24_000.0)
-        } else {
-            base.max_frequency
-        };
-        self.smoothing = if self.smoothing.is_finite() {
-            self.smoothing.clamp(0.0, 0.99)
-        } else {
-            base.smoothing
-        };
-        self.sensitivity = if self.sensitivity.is_finite() {
-            self.sensitivity.clamp(0.1, 10.0)
-        } else {
-            base.sensitivity
-        };
-        self.gap = if self.gap.is_finite() {
-            self.gap.clamp(0.0, 0.95)
-        } else {
-            base.gap
-        };
-        self.width = if self.width.is_finite() {
-            self.width.clamp(0.01, 2.0)
-        } else {
-            base.width
-        };
-        self.height = if self.height.is_finite() {
-            self.height.clamp(0.01, 2.0)
-        } else {
-            base.height
-        };
-        if self.color_low.trim().is_empty() {
-            self.color_low = base.color_low;
-        }
-        if self.color_high.trim().is_empty() {
-            self.color_high = base.color_high;
-        }
-        if self.background.trim().is_empty() {
-            self.background = base.background;
-        }
-        self
-    }
-}
-
-impl Default for SpectrumStyle {
-    fn default() -> Self {
-        Self {
-            mode: SpectrumMode::Bars,
-            bars: 64,
-            min_frequency: 20.0,
-            max_frequency: 20_000.0,
-            smoothing: 0.65,
-            sensitivity: 1.0,
-            gap: 0.2,
-            color_low: "#22d3ee".to_owned(),
-            color_high: "#a855f7".to_owned(),
-            background: "#00000000".to_owned(),
-            width: 0.75,
-            height: 0.3,
-        }
-    }
-}
 
 /// A painted spectrum ready to become a video frame.
 #[derive(Clone, Debug)]
@@ -239,17 +126,17 @@ pub fn render_frame(
     let style = style.clone().tidy();
     let mut canvas = Pixmap::new(width, height)
         .ok_or_else(|| format!("cannot make a {width} by {height} spectrum canvas"))?;
-    if let Some(background) = colour(&style.background)
-        && background.alpha() > 0.0
-    {
+    let background = colour(style.background);
+    if background.alpha() > 0.0 {
         canvas.fill(background);
     }
     if !bands.is_empty() {
-        match style.mode {
+        match &style.mode {
             SpectrumMode::Bars | SpectrumMode::Mirror => {
                 paint_bars(&mut canvas, bands, &style, width, height);
             }
             SpectrumMode::Radial => paint_radial(&mut canvas, bands, &style, width, height),
+            SpectrumMode::Unknown(_) => paint_bars(&mut canvas, bands, &style, width, height),
         }
     }
     let mut rgba = Vec::with_capacity(canvas.pixels().len() * 4);
@@ -340,8 +227,8 @@ fn polar(cx: f32, cy: f32, radius: f32, angle: f32) -> (f32, f32) {
 }
 
 fn gradient(style: &SpectrumStyle, level: f32) -> Color {
-    let low = colour(&style.color_low).unwrap_or(Color::from_rgba8(34, 211, 238, 255));
-    let high = colour(&style.color_high).unwrap_or(Color::from_rgba8(168, 85, 247, 255));
+    let low = colour(style.color_low);
+    let high = colour(style.color_high);
     let mix = |a: f32, b: f32| a + (b - a) * level;
     Color::from_rgba(
         mix(low.red(), high.red()),
@@ -352,20 +239,8 @@ fn gradient(style: &SpectrumStyle, level: f32) -> Color {
     .unwrap_or(low)
 }
 
-fn colour(value: &str) -> Option<Color> {
-    let value = value.trim().strip_prefix('#')?;
-    let (rgb, alpha) = match value.len() {
-        6 => (value, 255),
-        8 => (&value[..6], u8::from_str_radix(&value[6..], 16).ok()?),
-        _ => return None,
-    };
-    let number = u32::from_str_radix(rgb, 16).ok()?;
-    Some(Color::from_rgba8(
-        (number >> 16) as u8,
-        (number >> 8) as u8,
-        number as u8,
-        alpha,
-    ))
+fn colour(value: concat_doc::model::Color) -> Color {
+    Color::from_rgba8(value.r, value.g, value.b, value.a)
 }
 
 #[cfg(test)]
@@ -453,9 +328,6 @@ mod tests {
             gap: 3.0,
             width: 0.0,
             height: f64::NAN,
-            color_low: String::new(),
-            color_high: String::new(),
-            background: String::new(),
             ..SpectrumStyle::default()
         }
         .tidy();
@@ -466,6 +338,6 @@ mod tests {
         assert_eq!(style.sensitivity, 0.1);
         assert_eq!(style.gap, 0.95);
         assert_eq!(style.width, 0.01);
-        assert!(!style.color_low.is_empty());
+        assert_eq!(style.color_low, SpectrumStyle::default().color_low);
     }
 }

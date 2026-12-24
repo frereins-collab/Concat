@@ -35,10 +35,10 @@ use crate::model::{
     LineHead, Link, LinkKind, Loop, Marker, MarkerId, Mask, MaskId, MaskMode, MaskShape,
     MaskSource, Media, MediaCut, MediaId, MediaKind, MediaOrigin, Motion, Move, Nest, OrderKey,
     Param, Picture, Raw, Residual, Sequence, SequenceId, ShapeKind, ShapeShadow, ShapeStyle, Size,
-    Sound, SoundStream, Speed, SpeedGraph, SpeedPoint, Stabilize, Stroke, StrokeAlign, StrokeDash,
-    Subject, Take, TextAlign, TextCase, TextRun, TimeCurve, TimeMap, TimePoint, TimedWord, Title,
-    VarietyOrder, VoiceKind, VoiceMix, WordLook, WordLooks, WordMotion, WordMotionKind,
-    WordVariety,
+    Sound, SoundStream, SpectrumMode, SpectrumStyle, Speed, SpeedGraph, SpeedPoint, Stabilize,
+    Stroke, StrokeAlign, StrokeDash, Subject, Take, TextAlign, TextCase, TextRun, TimeCurve,
+    TimeMap, TimePoint, TimedWord, Title, VarietyOrder, VoiceKind, VoiceMix, WordLook, WordLooks,
+    WordMotion, WordMotionKind, WordVariety,
 };
 use crate::time::{Rate, Tick, TickDur, TickLen};
 
@@ -472,6 +472,7 @@ names!(ColorRange { Limited = "limited", Full = "full" });
 names!(BeatMarks { Zoom = "zoom", Every = "every", Second = "second", Bar = "bar" });
 names!(MediaOrigin { Speech = "speech", Processed = "processed" });
 names!(Take { Whole = "whole", Sound = "sound" });
+names!(SpectrumMode { Bars = "bars", Mirror = "mirror", Radial = "radial" });
 names!(Blend {
     Normal = "normal",
     Multiply = "multiply",
@@ -858,6 +859,7 @@ impl Form for Content {
             Content::Nest(nest) => put_choice(out, "nest", |out| nest.put(out)),
             Content::Title(title) => put_choice(out, "title", |out| title.put(out)),
             Content::Shape(shape) => put_choice(out, "shape", |out| shape.put(out)),
+            Content::Spectrum(spectrum) => put_choice(out, "spectrum", |out| spectrum.put(out)),
             Content::Layer => out.string("layer"),
             Content::SoundLayer => out.string("sound_layer"),
             Content::Transition(effect) => put_choice(out, "transition", |out| effect.put(out)),
@@ -866,7 +868,7 @@ impl Form for Content {
         }
     }
     fn get(node: &Node<'_>, cx: &mut Cx) -> R<Self> {
-        const DATA: [&str; 5] = ["media", "nest", "title", "shape", "transition"];
+        const DATA: [&str; 6] = ["media", "nest", "title", "shape", "spectrum", "transition"];
         if let Some(kind) = node.str() {
             return match kind {
                 "layer" => Ok(Content::Layer),
@@ -889,6 +891,7 @@ impl Form for Content {
             "nest" => read(cx, |v, cx| Nest::get(v, cx).map(Content::Nest)),
             "title" => read(cx, |v, cx| Title::get(v, cx).map(Content::Title)),
             "shape" => read(cx, |v, cx| ShapeStyle::get(v, cx).map(Content::Shape)),
+            "spectrum" => read(cx, |v, cx| SpectrumStyle::get(v, cx).map(Content::Spectrum)),
             "transition" => read(cx, |v, cx| Effect::get(v, cx).map(Content::Transition)),
             "layer" | "sound_layer" => wrong("is a kind with no settings"),
             kind => Ok(Content::Unknown {
@@ -1180,6 +1183,9 @@ over!(Title = Title::default();
 over!(ShapeStyle = ShapeStyle::default();
     kind, width, height, corner_radius, sides, points, inner_radius, fill, gradient, stroke,
     stroke_width, stroke_align, dash, trim_start, trim_end, start_head, end_head, shadow);
+over!(SpectrumStyle = SpectrumStyle::default();
+    mode, bars, min_frequency, max_frequency, smoothing, sensitivity, gap, color_low, color_high,
+    background, width, height);
 
 /// A file's sound stream is named by its index in the file.
 impl SoundStream {

@@ -123,6 +123,7 @@ fn kind_of(doc: &Model, item: &Item) -> &'static str {
         },
         Content::Title(_) => "text",
         Content::Shape(_) => "shape",
+        Content::Spectrum(_) => "spectrum",
         Content::Layer => "layer",
         Content::SoundLayer => "soundLayer",
         Content::Transition(_) => "transition",

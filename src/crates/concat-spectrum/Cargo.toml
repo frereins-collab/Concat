@@ -8,6 +8,7 @@ publish = false
 description = "Deterministic FFT analysis and rendering for audio-reactive spectrum clips."
 
 [dependencies]
+concat-doc.workspace = true
 realfft = "3.5"
 tiny-skia = { version = "0.12", features = ["png-format"] }
 

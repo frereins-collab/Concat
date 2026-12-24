@@ -313,6 +313,11 @@ impl Ed<'_> {
             {
                 *old = shape;
             }
+            if let Some(spectrum) = p.spectrum
+                && let Content::Spectrum(old) = &mut item.content
+            {
+                *old = spectrum.tidy();
+            }
             if let Some(mut title) = p.title
                 && let Content::Title(old) = &mut item.content
             {

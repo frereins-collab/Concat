@@ -22,6 +22,7 @@ use super::effect::{Effect, Mask};
 use super::ids::{Entry, ItemId, LaneId, MaskId, MediaId, Raw, Residual, SequenceId, known};
 use super::look::{ShapeStyle, Title};
 use super::sequence::{Background, Marker};
+use super::spectrum::SpectrumStyle;
 use super::timing::TimeMap;
 
 /// One thing placed on a lane.
@@ -232,6 +233,8 @@ pub enum Content {
     Title(Title),
     /// A figure drawn over the picture.
     Shape(ShapeStyle),
+    /// A visual generated from the audible timeline mix.
+    Spectrum(SpectrumStyle),
     /// A treatment of everything beneath it for as long as it runs: its
     /// chain is the item's effects, its strength the item's opacity.
     Layer,
@@ -672,7 +675,7 @@ impl Weigh for Item {
             Content::Title(title) => title.content.len() + title.runs.len() * 64,
             Content::Transition(effect) => effect_weight(effect),
             Content::Unknown { kind, raw } => kind.len() + raw.0.len(),
-            Content::Shape(_) | Content::Layer | Content::SoundLayer => 0,
+            Content::Shape(_) | Content::Spectrum(_) | Content::Layer | Content::SoundLayer => 0,
         };
         let strokes = picture.cutout.as_ref().map_or(0, |cutout| {
             cutout

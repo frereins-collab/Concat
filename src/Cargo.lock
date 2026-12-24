@@ -1455,6 +1455,7 @@ dependencies = [
 name = "concat-spectrum"
 version = "0.2.14"
 dependencies = [
+ "concat-doc",
  "realfft",
  "tiny-skia 0.12.0",
 ]

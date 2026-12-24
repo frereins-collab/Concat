@@ -64,7 +64,8 @@ use crate::id::{AnyId, MintError, RawId, TypedId, Writer};
 use crate::model::{
     Background, BeatMarks, CaptionLook, Color, ColorRange, Cover, Crop, CutIn, Cutout, Ease,
     Effect, Frame, Item, ItemId, LaneId, Mask, MaskId, Media, MediaId, Model, Motion, SequenceId,
-    ShapeStyle, Speed, SpeedPoint, Stabilize, Stroke, TimedWord, Title, Violation, VoiceMix,
+    ShapeStyle, SpectrumStyle, Speed, SpeedPoint, Stabilize, Stroke, TimedWord, Title, Violation,
+    VoiceMix,
 };
 use crate::table::TableError;
 use crate::time::{Tick, TickDur, TickLen};
@@ -295,6 +296,8 @@ pub struct ItemPatch {
     pub keep_pitch: Option<bool>,
     /// A shape's figure and paint; only a shape takes it.
     pub shape: Option<ShapeStyle>,
+    /// A spectrum's analysis and appearance; only a spectrum takes it.
+    pub spectrum: Option<SpectrumStyle>,
     /// A title's words and look, which also name it after their first
     /// line; only a title takes it.
     pub title: Option<Title>,
@@ -437,6 +440,19 @@ pub enum Command {
         name: String,
         /// The figure; the default when none.
         style: Option<ShapeStyle>,
+        /// The lane; none picks one as `above` says.
+        lane: Option<LaneId>,
+        /// As [`Command::AddTextClip`]'s.
+        above: bool,
+    },
+    /// `addSpectrumClip`: a visual driven by the audible timeline mix.
+    AddSpectrumClip {
+        /// Where.
+        start: Tick,
+        /// How long; [`TITLE_LEN`] when none.
+        len: Option<TickLen>,
+        /// Its analysis and appearance; the default when none.
+        style: Option<SpectrumStyle>,
         /// The lane; none picks one as `above` says.
         lane: Option<LaneId>,
         /// As [`Command::AddTextClip`]'s.
@@ -1011,6 +1027,7 @@ impl Command {
             Command::AddClipsInSequence { .. } => "Add clips",
             Command::AddTextClip { .. } => "Add title",
             Command::AddShapeClip { .. } => "Add shape",
+            Command::AddSpectrumClip { .. } => "Add spectrum",
             Command::AddLayerClip { .. } => "Add layer",
             Command::AddTransitionClip { .. } => "Add transition",
             Command::PlaceCaptions { .. } => "Add captions",
@@ -1313,6 +1330,17 @@ impl Ed<'_> {
                 above,
             } => {
                 let id = self.add_shape(*start, *len, name, style.as_ref(), *lane, *above)?;
+                self.created_item(id);
+                Ok(())
+            }
+            C::AddSpectrumClip {
+                start,
+                len,
+                style,
+                lane,
+                above,
+            } => {
+                let id = self.add_spectrum(*start, *len, style.as_ref(), *lane, *above)?;
                 self.created_item(id);
                 Ok(())
             }

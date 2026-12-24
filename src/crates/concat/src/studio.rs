@@ -1536,6 +1536,9 @@ fn kind_of(doc: &Doc, item: &Item) -> ClipKind {
         Kind::Layer => layer_kind(doc_view::package(item)),
         Kind::SoundLayer => ClipKind::SoundLayer,
         Kind::Shape => ClipKind::Shape,
+        // Until the dedicated spectrum inspector lands, spectra use the
+        // visual-effect lane treatment rather than pretending to be footage.
+        Kind::Spectrum => ClipKind::Effect,
         // Drawn as a layer is - a span over the lanes beneath it, named for
         // its package, with no picture of its own - in a colour of its own.
         Kind::Transition => ClipKind::Transition,
@@ -1856,6 +1859,7 @@ fn inspector_family(kind: Kind) -> u8 {
         Kind::Audio | Kind::SoundLayer => 4,
         Kind::Transition => 5,
         Kind::Other => 6,
+        Kind::Spectrum => 7,
     }
 }
 
@@ -2043,6 +2047,7 @@ fn command_kind(command: &Command) -> &'static str {
         | Command::AddClipsInSequence { .. } => "Add to timeline",
         Command::AddTextClip { .. } => "Add text",
         Command::AddShapeClip { .. } => "Add shape",
+        Command::AddSpectrumClip { .. } => "Add spectrum",
         Command::AddLayerClip { sound: true, .. } => "Add audio effect layer",
         Command::AddLayerClip { .. } => "Add effect layer",
         Command::AddTransitionClip { .. } => "Add transition",

@@ -224,6 +224,7 @@ pub mod item;
 pub mod look;
 pub mod media;
 pub mod sequence;
+pub mod spectrum;
 
 use crate::document::{ChangePart, ChangeSet, Changed, Schema};
 use crate::id::{AnyId, RawId, TypedId};
@@ -253,6 +254,7 @@ pub use media::{
 };
 pub use order::{NotAnOrderKey, OrderKey};
 pub use sequence::{Background, Color, Cover, Font, Frame, Held, Lane, Marker, Sequence, View};
+pub use spectrum::{SpectrumMode, SpectrumStyle};
 pub use timing::{
     FASTEST, GraphFault, SLOWEST, Speed, SpeedGraph, SpeedPoint, TICK_LIMIT, TimeCurve, TimeMap,
     TimePoint, dur_in_range, len_in_range, tick_in_range,

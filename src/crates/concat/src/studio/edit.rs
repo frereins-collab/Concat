@@ -250,6 +250,7 @@ impl Studio {
                         | Kind::Layer
                         | Kind::SoundLayer
                         | Kind::Shape
+                        | Kind::Spectrum
                         | Kind::Transition => LANE_SMALL,
                     })
                     .fold(0.0_f32, f32::max);

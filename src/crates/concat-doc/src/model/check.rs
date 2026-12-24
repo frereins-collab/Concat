@@ -24,6 +24,7 @@ use super::item::{Content, Heard, Item, LinkKind, MediaCut, Take};
 use super::look::{ShapeStyle, Title};
 use super::media::{Media, MediaKind};
 use super::sequence::{Background, Cover, Marker};
+use super::spectrum::SpectrumStyle;
 use super::timing::{GraphFault, TimeCurve, TimeMap, dur_in_range, len_in_range, tick_in_range};
 use super::{Model, ModelChanges};
 
@@ -762,6 +763,7 @@ fn one_item(cx: &mut Check<'_>, id: ItemId, item: &Item) {
         }
         Content::Title(title) => self::title(cx, any, title),
         Content::Shape(shape) => self::shape(cx, any, shape),
+        Content::Spectrum(spectrum) => self::spectrum(cx, any, spectrum),
         Content::Transition(effect) => cx.effect(effect, &BTreeSet::new()),
         Content::Layer | Content::SoundLayer | Content::Unknown { .. } => {}
     }
@@ -1310,6 +1312,47 @@ fn shape(cx: &mut Check<'_>, id: AnyId, shape: &ShapeStyle) {
         );
         cx.number(id, "shape.shadow.blur", shadow.blur, Domain::NonNegative);
     }
+}
+
+fn spectrum(cx: &mut Check<'_>, id: AnyId, spectrum: &SpectrumStyle) {
+    cx.count(id, "spectrum.bars", spectrum.bars, 8, 256);
+    cx.number(
+        id,
+        "spectrum.min_frequency",
+        spectrum.min_frequency,
+        Domain::Between(10.0, 20_000.0),
+    );
+    cx.number(
+        id,
+        "spectrum.max_frequency",
+        spectrum.max_frequency,
+        Domain::Between(spectrum.min_frequency + 1.0, 24_000.0),
+    );
+    cx.number(
+        id,
+        "spectrum.smoothing",
+        spectrum.smoothing,
+        Domain::Between(0.0, 0.99),
+    );
+    cx.number(
+        id,
+        "spectrum.sensitivity",
+        spectrum.sensitivity,
+        Domain::Between(0.1, 10.0),
+    );
+    cx.number(id, "spectrum.gap", spectrum.gap, Domain::Between(0.0, 0.95));
+    cx.number(
+        id,
+        "spectrum.width",
+        spectrum.width,
+        Domain::Between(0.01, 2.0),
+    );
+    cx.number(
+        id,
+        "spectrum.height",
+        spectrum.height,
+        Domain::Between(0.01, 2.0),
+    );
 }
 
 /// No two items overlap on a lane, checked on the stretches of the lanes

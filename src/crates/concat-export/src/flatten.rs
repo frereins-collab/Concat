@@ -139,7 +139,11 @@ fn clip_of(
     let blank = |kind| ExportClip::blank(kind, start, duration, index);
     match &item.content {
         // Drawn to pictures by the host; not drawn yet.
-        Content::Title(_) | Content::Shape(_) | Content::Nest(_) | Content::Unknown { .. } => None,
+        Content::Title(_)
+        | Content::Shape(_)
+        | Content::Spectrum(_)
+        | Content::Nest(_)
+        | Content::Unknown { .. } => None,
         // A treatment of the pictures beneath: its chain over the stack
         // under its lane for its span, its opacity the strength, its fades
         // the ramps.

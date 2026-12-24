@@ -48,6 +48,8 @@ pub enum Kind {
     SoundLayer,
     /// A figure drawn over the picture.
     Shape,
+    /// An audio-reactive visualization drawn over the picture.
+    Spectrum,
     /// A transition placed as an item.
     Transition,
     /// What the window has no panel for: a nested sequence, a cut of a
@@ -58,7 +60,10 @@ pub enum Kind {
 impl Kind {
     /// Whether it draws a picture of its own.
     pub fn is_visual(self) -> bool {
-        matches!(self, Kind::Video | Kind::Image | Kind::Text | Kind::Shape)
+        matches!(
+            self,
+            Kind::Video | Kind::Image | Kind::Text | Kind::Shape | Kind::Spectrum
+        )
     }
 
     /// Whether it plays sound of its own.
@@ -79,6 +84,7 @@ pub fn kind(doc: &Model, item: &Item) -> Kind {
         },
         Content::Title(_) => Kind::Text,
         Content::Shape(_) => Kind::Shape,
+        Content::Spectrum(_) => Kind::Spectrum,
         Content::Layer => Kind::Layer,
         Content::SoundLayer => Kind::SoundLayer,
         Content::Transition(_) => Kind::Transition,
